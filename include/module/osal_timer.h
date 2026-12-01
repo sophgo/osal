@@ -118,9 +118,9 @@ int osal_timer_start_on(osal_timer *timer, unsigned long delay, int cpu);
  *
  * @param timer [in] the timer to be deactivated.
  *
- * @retval 1 stop success, timer is pengding. (Only Linux is supported return 1)
- * @retval OSAL_SUCCESS stop success, timer is already stoped.
- * @retval OSAL_FAILURE
+ * @retval 1 The timer was pending and has been deactivated.
+ * @retval 0 The timer was already inactive.
+ * @retval OSAL_E* Negative error code for invalid input or native failure.
  *
  * @par Support System:
  * linux alios rt_thread.

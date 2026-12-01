@@ -179,14 +179,14 @@ void osal_iounmap(void *addr, unsigned long size)
 unsigned long osal_copy_from_user(void *to, const void *from, unsigned long n)
 {
 	memcpy(to, from, n);
-	return n;
+	return 0;
 }
 // EXPORT_SYMBOL(osal_copy_from_user);
 
 unsigned long osal_copy_to_user(void *to, const void *from, unsigned long n)
 {
 	memcpy(to, from, n);
-	return n;
+	return 0;
 }
 // EXPORT_SYMBOL(osal_copy_to_user);
 

@@ -106,4 +106,4 @@ void osal_bitmap_test(void)
 		}
 	}
 }
-OSAL_CMD_EXPORT(osal_bitmap_test, Test bitmap operations);
+OSAL_CMD_EXPORT(osal_bitmap_test, "Test bitmap operations");

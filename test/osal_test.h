@@ -9,17 +9,36 @@ extern "C" {
 
 #include "osal.h"
 
-
-#ifndef __KERNEL__
+#if defined(OSAL_BACKEND_RTT)
 #include <rtthread.h>
 #include <stdio.h>
-#include <dfs_posix.h>
 #include <string.h>
 #include <time.h>
+#define msleep(msecs) rt_thread_mdelay(msecs)
 #define OSAL_CMD_EXPORT(...) MSH_CMD_EXPORT(__VA_ARGS__)
-#elif defined(__ALIOS__)
-#define OSAL_CMD_EXPORT(...) ALIOS_CLI_CMD_REGISTER(__VA_ARGS__)
-#else
+#elif defined(OSAL_BACKEND_ALIOS)
+#include <stdio.h>
+#include <string.h>
+#include <aos/kernel.h>
+#include <aos/cli.h>
+#define msleep(msecs) aos_msleep(msecs)
+/* AliOS stringifies both macro arguments, while OSAL tests pass a C string. */
+#define OSAL_CMD_EXPORT(name, description) \
+	const char __clisym_##name##_name[] SECTION(".rodata") = #name;   \
+	const char __clisym_##name##_desc[] SECTION(".rodata") = description; \
+	static int name##_stub(int argc, char **argv)                      \
+	{                                                                  \
+		(void)argc;                                                 \
+		(void)argv;                                                 \
+		name();                                                     \
+		return 0;                                                   \
+	}                                                                  \
+	USED const struct cli_region __clisym_##name SECTION("CliRegion") = \
+	{                                                                  \
+		__clisym_##name##_name,                                    \
+		__clisym_##name##_desc,                                    \
+		&name##_stub }
+#elif defined(OSAL_BACKEND_LINUX)
 #include <linux/delay.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
@@ -43,9 +62,11 @@ void osal_mutex_test(void);
 void osal_proc_test(void);
 void osal_rwlock_test(void);
 void osal_rwlock_multi_test(void);
+void osal_rtc_test(void);
 void osal_semaphore_test(void);
 void osal_spinlock_test(void);
 void osal_string_test(void);
+void osal_stress_test(void);
 void osal_task_test(void);
 void osal_timer_test(void);
 void osal_wait_test(void);

@@ -172,35 +172,41 @@ EXPORT_SYMBOL(osal_irq_free);
 
 int osal_irq_set_affinity(unsigned int irq, const char *name, int cpu_mask)
 {
-    struct cpumask cpumask_set;
+    cpumask_var_t cpumask_set;
+    int ret;
 
-    cpumask_clear(&cpumask_set);
+    if (!zalloc_cpumask_var(&cpumask_set, GFP_KERNEL)) {
+        return -ENOMEM;
+    }
 
-    ((OSAL_CPU_0 & (unsigned int)cpu_mask) == 0) ?
-        0 : cpumask_set_cpu(0, &cpumask_set); // cpu0
-
-    ((OSAL_CPU_1 & (unsigned int)cpu_mask) == 0) ?
-        0 : cpumask_set_cpu(1, &cpumask_set); // cpu1
-
-    ((OSAL_CPU_2 & (unsigned int)cpu_mask) == 0) ?
-        0 : cpumask_set_cpu(2, &cpumask_set); // cpu2
-
-    ((OSAL_CPU_3 & (unsigned int)cpu_mask) == 0) ?
-        0 : cpumask_set_cpu(3, &cpumask_set); // cpu 3
+    if ((OSAL_CPU_0 & (unsigned int)cpu_mask) != 0) {
+        cpumask_set_cpu(0, cpumask_set); // cpu0
+    }
+    if ((OSAL_CPU_1 & (unsigned int)cpu_mask) != 0) {
+        cpumask_set_cpu(1, cpumask_set); // cpu1
+    }
+    if ((OSAL_CPU_2 & (unsigned int)cpu_mask) != 0) {
+        cpumask_set_cpu(2, cpumask_set); // cpu2
+    }
+    if ((OSAL_CPU_3 & (unsigned int)cpu_mask) != 0) {
+        cpumask_set_cpu(3, cpumask_set); // cpu3
+    }
 
 #ifdef OSAL_IRQ_COMPATIBLE
-    int ret = osal_get_irq_by_name((char *)name);
+    ret = osal_get_irq_by_name((char *)name);
     if (ret == -1) {
         printk("ext_drv_sys_get_irq_by_name:%s failed.\n", name);
+        free_cpumask_var(cpumask_set);
         return OSAL_FAILURE;
     }
     irq = (unsigned int)ret;
 #endif
-    if ((unsigned int)cpu_mask == OSAL_CPU_ALL) {
-        return irq_set_affinity_hint(irq, NULL);
-    }
+    ret = ((unsigned int)cpu_mask == OSAL_CPU_ALL) ?
+        irq_set_affinity_hint(irq, NULL) :
+        irq_set_affinity_hint(irq, cpumask_set);
 
-    return irq_set_affinity_hint(irq, &cpumask_set);
+    free_cpumask_var(cpumask_set);
+    return ret;
 }
 EXPORT_SYMBOL(osal_irq_set_affinity);
 

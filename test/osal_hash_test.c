@@ -62,4 +62,4 @@ void osal_hash_test(void)
 
 	osal_test_log("osal_hash test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_hash_test, Test hash operations);
+OSAL_CMD_EXPORT(osal_hash_test, "Test hash operations");

@@ -23,6 +23,7 @@ ccflags-y += -I$(PWD)/include -I$(SRC) -I$(PWD)/include/module -I$(PWD)/test
 ccflags-y += -std=gnu99
 ccflags-y += -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare
 ccflags-y += -I$(srctree)/drivers/staging/android
+ccflags-y += -I$(srctree)/drivers/staging/android/ion
 
 all:
 	$(MAKE) ARCH=$(ARCH) -C $(KERNEL_DIR) M=$(PWD) modules

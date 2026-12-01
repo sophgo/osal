@@ -28,12 +28,16 @@ void osal_rtc_test(void){
 		osal_test_log("Case failed: tm_mday expected 9, got %d\n", result.tm_mday);
 		test_failed = 1;
 	}
-	if (result.tm_mon != 4) {
-		osal_test_log("Case failed: tm_mon expected 4, got %d\n", result.tm_mon);
+	if (result.tm_mon != 3) {
+		osal_test_log("Case failed: tm_mon expected 3, got %d\n", result.tm_mon);
 		test_failed = 1;
 	}
-	if (result.tm_year != 2023) {
-		osal_test_log("Case failed: tm_year expected 2023, got %d\n", result.tm_year);
+	if (result.tm_year != 123) {
+		osal_test_log("Case failed: tm_year expected 123, got %d\n", result.tm_year);
+		test_failed = 1;
+	}
+	if (result.tm_yday != 98) {
+		osal_test_log("Case failed: tm_yday expected 98, got %d\n", result.tm_yday);
 		test_failed = 1;
 	}
 	if (result.tm_wday != 0) {
@@ -42,6 +46,18 @@ void osal_rtc_test(void){
 	}
 	if (result.tm_isdst != 0) {
 		osal_test_log("Case failed: tm_isdst expected 0, got %d\n", result.tm_isdst);
+		test_failed = 1;
+	}
+
+	test_timestamp = 1709208000; // 2024-02-29 12:00:00 UTC Thursday
+	osal_memset(&result, 0, sizeof(result));
+	osal_rtc_time_to_tm(test_timestamp, &result);
+
+	if (result.tm_mday != 29 || result.tm_mon != 1 ||
+	    result.tm_year != 124 || result.tm_yday != 59) {
+		osal_test_log("Case failed: leap day expected 2024-02-29, got %d-%d-%d yday=%d\n",
+			      result.tm_year + 1900, result.tm_mon + 1,
+			      result.tm_mday, result.tm_yday);
 		test_failed = 1;
 	}
 
@@ -65,12 +81,12 @@ void osal_rtc_test(void){
         osal_test_log("Case failed: tm_mday expected 11, got %d\n", result.tm_mday);
         test_failed = 1;
     }
-    if (result.tm_mon != 4) {
-        osal_test_log("Case failed: tm_mon expected 4, got %d\n", result.tm_mon);
+    if (result.tm_mon != 3) {
+        osal_test_log("Case failed: tm_mon expected 3, got %d\n", result.tm_mon);
         test_failed = 1;
     }
-    if (result.tm_year != 2023) {
-        osal_test_log("Case failed: tm_year expected 2023, got %d\n", result.tm_year);
+    if (result.tm_year != 123) {
+        osal_test_log("Case failed: tm_year expected 123, got %d\n", result.tm_year);
         test_failed = 1;
     }
     if (result.tm_wday != 2) {
@@ -108,4 +124,4 @@ void osal_rtc_test(void){
         osal_test_log("All test cases passed!\n");
     }
 }
-OSAL_CMD_EXPORT(osal_rtc_test, Test rtc operations);
+OSAL_CMD_EXPORT(osal_rtc_test, "Test rtc operations");

@@ -87,4 +87,4 @@ void osal_spinlock_test(void)
 	osal_test_log("[success] All spinlock tests(init, lock, trylock, irqsave, destroy) passed \n");
 	osal_test_log("osal_spinlock test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_spinlock_test, Test spinlock operations);
+OSAL_CMD_EXPORT(osal_spinlock_test, "Test spinlock operations");

@@ -137,7 +137,7 @@ int osal_timer_init(osal_timer *timer)
         return OSAL_FAILURE;
     }
     time_info->private_data = timer->data;
-    time_info->time_list.expires = jiffies + msecs_to_jiffies(timer->interval) - 1;
+    time_info->time_list.expires = jiffies + msecs_to_jiffies(timer->interval);
     timer_setup(&time_info->time_list, (timer_callback_fun)(uintptr_t)timer->handler, 0);
     timer->timer = time_info;
     return OSAL_SUCCESS;
@@ -153,7 +153,7 @@ int osal_timer_mod(osal_timer *timer, unsigned int interval)
         return OSAL_FAILURE;
     }
     time_info = (struct timer_list_info *)timer->timer;
-    expires = jiffies + msecs_to_jiffies(interval) - 1;
+    expires = jiffies + msecs_to_jiffies(interval);
     mod_timer(&time_info->time_list, expires);
     timer->interval = interval;
     return OSAL_SUCCESS;

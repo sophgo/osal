@@ -303,3 +303,71 @@ void osal_usleep_range(unsigned long min, unsigned long max)
     }
     aos_msleep(time_ms);
 }
+
+void osal_kthread_schedule(unsigned int sleep_ns)
+{
+    uint64_t sleep_ms = ((uint64_t)sleep_ns + 999999ULL) / 1000000ULL;
+
+    aos_msleep((unsigned int)sleep_ms);
+}
+
+void osal_kthread_set_uninterrupt(void)
+{
+    /* Rhino waits have no Linux task-state bit to set. */
+}
+
+void osal_kthread_set_running(void)
+{
+    /* The ready state is managed by the Rhino scheduler. */
+}
+
+void osal_cond_resched(void)
+{
+    aos_task_yield();
+}
+
+void osal_kneon_begin(void)
+{
+    /* This target is RISC-V and has no kernel-NEON guard. */
+}
+
+void osal_kneon_end(void)
+{
+}
+
+void osal_kthread_set_affinity(osal_task *task, int cpu_mask)
+{
+    if (task == NULL || task->task == NULL) {
+        return;
+    }
+    if (cpu_mask == 0 || (cpu_mask & ~OSAL_CPU_0) != 0) {
+        osal_log("unsupported task affinity mask 0x%x\n", cpu_mask);
+        return;
+    }
+    /* CV190x Rhino is uniprocessor: CPU 0 affinity is already in force. */
+}
+
+void osal_kthread_bind(osal_task *task, unsigned int cpu)
+{
+    if (task == NULL || task->task == NULL) {
+        return;
+    }
+    if (cpu != 0) {
+        osal_log("unsupported task CPU %u\n", cpu);
+    }
+}
+
+long osal_get_current_pid(void)
+{
+    return OSAL_ENOSYS;
+}
+
+long osal_get_current_tid(void)
+{
+    return OSAL_ENOSYS;
+}
+
+int osal_get_current_tgid(void)
+{
+    return OSAL_ENOSYS;
+}

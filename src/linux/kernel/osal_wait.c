@@ -39,7 +39,7 @@ int osal_wait_interruptible(osal_wait *wait, osal_wait_condition_func func, cons
     }
     ret = wait_event_interruptible((*wq), func(param));
     if (ret == -ERESTARTSYS) {
-        return -OSAL_ERESTARTSYS;
+        return OSAL_ERESTARTSYS;
     }
     return OSAL_SUCCESS;
 }
@@ -69,6 +69,7 @@ EXPORT_SYMBOL(osal_wait_uninterruptible);
 int osal_wait_timeout_interruptible(osal_wait *wait, osal_wait_condition_func func, const void *param, unsigned long ms)
 {
     wait_queue_head_t *wq = NULL;
+    int ret;
 
     if (wait == NULL || wait->wait == NULL) {
         osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
@@ -76,6 +77,11 @@ int osal_wait_timeout_interruptible(osal_wait *wait, osal_wait_condition_func fu
     }
 
     wq = (wait_queue_head_t *)(wait->wait);
+
+    if (ms == OSAL_TIMEOUT_INFINITE) {
+        ret = osal_wait_interruptible(wait, func, param);
+        return ret == OSAL_SUCCESS ? OSAL_TIMEOUT_INFINITE : ret;
+    }
 
     if (func == NULL) {
         return wait_event_interruptible_timeout((*wq), OSAL_WAIT_CONDITION_TRUE, msecs_to_jiffies(ms));
@@ -91,6 +97,7 @@ int osal_wait_timeout_uninterruptible(osal_wait *wait, osal_wait_condition_func 
 {
     int timeout;
     wait_queue_head_t *wq = NULL;
+    int ret;
 
     if (wait == NULL || wait->wait == NULL) {
         osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
@@ -98,6 +105,11 @@ int osal_wait_timeout_uninterruptible(osal_wait *wait, osal_wait_condition_func 
     }
 
     wq = (wait_queue_head_t *)(wait->wait);
+
+    if (ms == OSAL_TIMEOUT_INFINITE) {
+        ret = osal_wait_uninterruptible(wait, func, param);
+        return ret == OSAL_SUCCESS ? OSAL_TIMEOUT_INFINITE : ret;
+    }
 
     if (func == NULL) {
         timeout = wait_event_timeout((*wq), OSAL_WAIT_CONDITION_TRUE, msecs_to_jiffies(ms));

@@ -9,14 +9,16 @@
 
 int osal_dev_register(osal_dev *dev)
 {
-    /* AliOS does not have a char device registration framework like Linux.
-     * The osal_dev is stored as-is; the actual device node is created
-     * by the AliOS application layer using driver_base_ioctl etc. */
     if (!dev) {
         osal_log("osal_dev_register: NULL dev\n");
-        return OSAL_FAILURE;
+        return OSAL_EINVAL;
     }
 
+    /*
+     * AliOS video ioctls use exported driver entry points rather than a VFS
+     * char-device node. Registration is therefore complete once the osal_dev
+     * has been populated by its caller.
+     */
     return OSAL_SUCCESS;
 }
 

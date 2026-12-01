@@ -193,4 +193,4 @@ void osal_addr_test(void)
     osal_test_log("osal_memcpy success\n");
 
 }
-OSAL_CMD_EXPORT(osal_addr_test, Test addr operations);
+OSAL_CMD_EXPORT(osal_addr_test, "Test addr operations");

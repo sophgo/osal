@@ -74,4 +74,4 @@ void osal_fileops_test(void)
     }
 
 }
-OSAL_CMD_EXPORT(osal_fileops_test, Test fileops operations);
+OSAL_CMD_EXPORT(osal_fileops_test, "Test fileops operations");

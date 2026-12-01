@@ -1,9 +1,11 @@
 #include <rtthread.h>
+#include <ipc/workqueue.h>
 #include <string.h>
 #include "osal.h"
 #include "osal_inner.h"
 
 #define MAX_IRQ_NAME_LEN 32
+#define RTT_TASKLET_PRI 3
 
 typedef struct irq_info_ {
 	unsigned int irq;
@@ -13,7 +15,22 @@ typedef struct irq_info_ {
 }irq_info;
 
 static irq_info *irq_list = NULL;
-static int timer_counter = 0;
+
+typedef struct {
+	struct rt_workqueue *queue;
+	struct rt_work work;
+	osal_tasklet *owner;
+} osal_rtt_tasklet;
+
+static void osal_tasklet_work(struct rt_work *work, void *work_data)
+{
+	osal_rtt_tasklet *internal = work_data;
+
+	(void)work;
+	if (internal->owner->handler != NULL) {
+		internal->owner->handler(internal->owner->data);
+	}
+}
 
 void *osal_irq_get_private_dev(void *param_dev)
 {
@@ -36,11 +53,9 @@ int osal_irq_request(unsigned int irq, osal_irq_handler handler, osal_irq_handle
 
 	rt_hw_interrupt_mask(irq);
 
-	if (rt_hw_interrupt_install(irq, (rt_isr_handler_t)handler, dev, name) != RT_EOK) {
-		osal_log("osal_irq_request: Failed to install interrupt handler\n");
-		rt_hw_interrupt_umask(irq);
-		return OSAL_FAILURE;
-	}
+	/* rt_hw_interrupt_install() returns the previous handler, not an error
+	 * code, so its return value must not be compared against RT_EOK. */
+	rt_hw_interrupt_install(irq, (rt_isr_handler_t)handler, dev, name);
 
 	rt_hw_interrupt_umask(irq);
 
@@ -157,28 +172,28 @@ void osal_irq_disable(unsigned int irq)
 /* tasklet is running only on one CPU simultaneously */
 int osal_tasklet_init(osal_tasklet *tasklet)
 {
+	osal_rtt_tasklet *internal;
+
 	if (tasklet == NULL || tasklet->tasklet != NULL) {
 		osal_log("init tasklet is NULL ! \n");
 		return OSAL_FAILURE;
 	}
-	if (tasklet->tasklet != NULL) {
-		osal_tasklet_kill(tasklet);
-	}
 
-    char timer_name[16];
-    rt_snprintf(timer_name, sizeof(timer_name), "int_timer_%d", timer_counter++);
-
-    tasklet->tasklet = rt_timer_create(
-        timer_name,
-        (void (*)(void*))tasklet->handler,
-        (void *)tasklet->data,
-        RT_TICK_PER_SECOND,
-        RT_TIMER_FLAG_SOFT_TIMER | RT_TIMER_FLAG_ONE_SHOT
-    );
-	if (tasklet->tasklet == NULL) {
-		osal_log("Failed to initialize timer\n");
-		return OSAL_FAILURE;
+	internal = rt_malloc(sizeof(*internal));
+	if (internal == NULL) {
+		return OSAL_ENOMEM;
 	}
+	rt_memset(internal, 0, sizeof(*internal));
+	internal->owner = tasklet;
+	internal->queue = rt_workqueue_create("osal_tasklet", 2048,
+						RTT_TASKLET_PRI);
+	if (internal->queue == NULL) {
+		rt_free(internal);
+		return OSAL_ENOMEM;
+	}
+	rt_work_init(&internal->work, osal_tasklet_work, internal);
+	tasklet->tasklet = internal;
+
 	return OSAL_SUCCESS;
 }
 // EXPORT_SYMBOL(osal_tasklet_init);
@@ -188,14 +203,20 @@ int osal_tasklet_init(osal_tasklet *tasklet)
  **/
 int osal_tasklet_update(osal_tasklet *tasklet)
 {
+	osal_rtt_tasklet *internal;
+	rt_err_t ret;
+
 	if (tasklet == NULL || tasklet->tasklet == NULL) {
 		osal_log("tasklet setdata input is NULL\n");
 		return OSAL_FAILURE;
 	}
-	rt_timer_stop((rt_timer_t)tasklet->tasklet);
-	((rt_timer_t)tasklet->tasklet)->timeout_func = (void (*)(void*))tasklet->handler;
-	((rt_timer_t)tasklet->tasklet)->parameter = (void*)tasklet->data;
 
+	internal = tasklet->tasklet;
+	ret = rt_workqueue_cancel_work_sync(internal->queue, &internal->work);
+	if (ret != RT_EOK && ret != -RT_ERROR) {
+		return OSAL_FAILURE;
+	}
+	rt_work_init(&internal->work, osal_tasklet_work, internal);
 	return OSAL_SUCCESS;
 }
 // EXPORT_SYMBOL(osal_tasklet_update);
@@ -205,12 +226,19 @@ int osal_tasklet_update(osal_tasklet *tasklet)
  **/
 int osal_tasklet_schedule(osal_tasklet *tasklet)
 {
+	osal_rtt_tasklet *internal;
+	rt_err_t ret;
+
 	if (tasklet == NULL || tasklet->tasklet == NULL) {
 		osal_log("schedule tasklet is NULL ! \n");
 		return OSAL_FAILURE;
 	}
 
-	rt_timer_start((rt_timer_t)tasklet->tasklet);
+	internal = tasklet->tasklet;
+	ret = rt_workqueue_dowork(internal->queue, &internal->work);
+	if (ret != RT_EOK && ret != -RT_EBUSY) {
+		return OSAL_FAILURE;
+	}
 
 	return OSAL_SUCCESS;
 }
@@ -219,13 +247,26 @@ int osal_tasklet_schedule(osal_tasklet *tasklet)
 /* kill tasklet */
 int osal_tasklet_kill(osal_tasklet *tasklet)
 {
+	osal_rtt_tasklet *internal;
+	rt_err_t cancel_ret;
+	rt_err_t queue_ret;
+
 	if (tasklet == NULL || tasklet->tasklet == NULL) {
 		osal_log("kill tasklet is NULL \n");
 		return OSAL_FAILURE;
 	}
 
-	rt_timer_stop((rt_timer_t)tasklet->tasklet);
-	rt_timer_delete((rt_timer_t)tasklet->tasklet);
+	internal = tasklet->tasklet;
+	cancel_ret = rt_workqueue_cancel_work_sync(internal->queue,
+						   &internal->work);
+	if (cancel_ret != RT_EOK && cancel_ret != -RT_ERROR) {
+		return OSAL_FAILURE;
+	}
+	queue_ret = rt_workqueue_destroy(internal->queue);
+	if (queue_ret != RT_EOK) {
+		return OSAL_FAILURE;
+	}
+	rt_free(internal);
 	tasklet->tasklet = NULL;
 
 	return OSAL_SUCCESS;

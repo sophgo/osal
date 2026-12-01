@@ -73,4 +73,4 @@ void osal_interrupt_test(void) {
 
     osal_test_log("osal_interrupt test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_interrupt_test, Test tasklet operations);
+OSAL_CMD_EXPORT(osal_interrupt_test, "Test tasklet operations");

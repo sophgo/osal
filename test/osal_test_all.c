@@ -22,9 +22,11 @@ static const osal_test_case_t test_cases[] = {
     {"proc", osal_proc_test},
     {"rwlock", osal_rwlock_test},
     {"rwlock_multi", osal_rwlock_multi_test},
+    {"rtc", osal_rtc_test},
     {"semaphore", osal_semaphore_test},
     {"spinlock", osal_spinlock_test},
     {"string", osal_string_test},
+    {"stress", osal_stress_test},
     {"task", osal_task_test},
     {"timer", osal_timer_test},
     {"wait", osal_wait_test},
@@ -33,8 +35,8 @@ static const osal_test_case_t test_cases[] = {
     {"fileops", osal_fileops_test}
 };
 
-#ifndef __KERNEL__
-// RT-Thread os code
+#if defined(OSAL_BACKEND_ALIOS) || defined(OSAL_BACKEND_RTT)
+// AliOS and RT-Thread command-line entry.
 void osal_test_all(void)
 {
     osal_test_log("Starting OSAL All Tests...\n");
@@ -47,12 +49,9 @@ void osal_test_all(void)
     osal_test_log("All Tests Completed.\n");
 }
 
-OSAL_CMD_EXPORT(osal_test_all, Test all operations);
+OSAL_CMD_EXPORT(osal_test_all, "Test all operations");
 
-#elif defined(__ALIOS__)
-
-
-#else
+#elif defined(OSAL_BACKEND_LINUX)
 // Linux os code
 
 #include <linux/kmod.h>
@@ -198,4 +197,6 @@ module_exit(osal_test_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("OSAL_TEST");
+#else
+#error "Select OSAL_BACKEND_LINUX, OSAL_BACKEND_ALIOS, or OSAL_BACKEND_RTT"
 #endif

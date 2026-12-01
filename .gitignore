@@ -9,4 +9,3 @@
 Module.symvers
 modules.order
 
-SConscript

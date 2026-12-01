@@ -1,18 +1,30 @@
 #include <osal_test.h>
 
+static int delayedwork_counter;
+static int delayedwork_reschedule_requested;
+
 void delayedwork_handler(osal_delayedwork *delayedwork)
 {
+	delayedwork_counter++;
 	osal_test_log("Delayed work handler executed.\n");
+
+	if (!delayedwork_reschedule_requested) {
+		delayedwork_reschedule_requested = 1;
+		(void)osal_delayedwork_schedule(delayedwork, 0);
+	}
 }
 
 void osal_delaywork_test(void)
 {
 	osal_delayedwork work;
 	int result;
-	int total_tests = 4;  // total test nums
+	enum { TEST_NUMS = 5 };
+	int total_tests = TEST_NUMS;  // total test nums
 	int failed_index = 0;
-	const char *failed_tests[4] = {0};  // store names of failed tests
+	const char *failed_tests[TEST_NUMS] = {0};  // store names of failed tests
 	memset(&work, 0, sizeof(work)); // zero the structure
+	delayedwork_counter = 0;
+	delayedwork_reschedule_requested = 0;
 
 	osal_test_log("Testing osal_delayedwork interfaces...\n");
 
@@ -24,15 +36,17 @@ void osal_delaywork_test(void)
 
 	// test osal_delayedwork_schedule
 	osal_test_log("Testing osal_delayedwork_schedule...\n");
-	result = osal_delayedwork_schedule(&work, 1000);
+	result = osal_delayedwork_schedule(&work, osal_msecs_to_jiffies(100));
 	if (result != 0)
 		failed_tests[failed_index++] = "osal_delayedwork_schedule";
 
-	msleep(1200);
+	msleep(200);
+	if (delayedwork_counter < 2)
+		failed_tests[failed_index++] = "delayedwork reschedule while running";
 
 	// test osal_delayedwork_cancel_sync
 	osal_test_log("Testing osal_delayedwork_cancel_sync...\n");
-	result = osal_delayedwork_schedule(&work, 1000);
+	result = osal_delayedwork_schedule(&work, osal_msecs_to_jiffies(100));
 	if (result == 0)
 	{
 		result = osal_delayedwork_cancel_sync(&work);
@@ -44,7 +58,7 @@ void osal_delaywork_test(void)
 		failed_tests[failed_index++] = "osal_delayedwork_schedule(for cancel_sync)";
 	}
 
-	msleep(1200);
+	msleep(150);
 
 	// test osal_delayedwork_destroy
 	osal_test_log("Testing osal_delayedwork_destroy...\n");
@@ -63,4 +77,4 @@ void osal_delaywork_test(void)
 
 	osal_test_log("osal_delayedwork test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_delaywork_test, Test delaywork operations);
+OSAL_CMD_EXPORT(osal_delaywork_test, "Test delaywork operations");

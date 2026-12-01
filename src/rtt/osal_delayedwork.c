@@ -1,188 +1,174 @@
 #include <rtthread.h>
+#include <ipc/workqueue.h>
 #include "osal.h"
 #include "osal_inner.h"
 
-static rt_list_t dw_list = RT_LIST_OBJECT_INIT(dw_list);
-static rt_spinlock_t lock;
-static int timer_counter = 0;
+typedef struct {
+	struct rt_workqueue *queue;
+	struct rt_work work;
+	rt_mutex_t state_mutex;
+	rt_mutex_t operation_mutex;
+	osal_delayedwork *owner;
+	rt_bool_t queued;
+	rt_bool_t running;
+} osal_rtt_delayed_work;
 
-typedef struct dw_node_ {
-	osal_delayedwork *delayedwork;
-	rt_list_t node;
-	rt_timer_t timer;
-	rt_bool_t detached;
-} dw_node;
-
-static void delayedwork_timer_callback(void *parameter)
+static void delayedwork_callback(struct rt_work *work, void *work_data)
 {
-	dw_node *node = (dw_node *)parameter;
-	osal_delayedwork *work = node->delayedwork;
+	osal_rtt_delayed_work *internal = work_data;
 
-	if (work->handler) {
-		work->handler(work);
+	(void)work;
+
+	rt_mutex_take(internal->state_mutex, RT_WAITING_FOREVER);
+	internal->queued = RT_FALSE;
+	internal->running = RT_TRUE;
+	rt_mutex_release(internal->state_mutex);
+
+	if (internal->owner->handler != NULL) {
+		internal->owner->handler(internal->owner);
 	}
 
-	rt_spin_lock(&lock);
-	rt_list_remove(&node->node);
-	rt_spin_unlock(&lock);
-
-	rt_timer_detach(node->timer);
-	node->detached = TRUE;
-	work->work = NULL;
+	rt_mutex_take(internal->state_mutex, RT_WAITING_FOREVER);
+	internal->running = RT_FALSE;
+	rt_mutex_release(internal->state_mutex);
 }
 
-int osal_delayedwork_init(osal_delayedwork *work, osal_delayedwork_handler handler)
+int osal_delayedwork_init(osal_delayedwork *work,
+			  osal_delayedwork_handler handler)
 {
-	if (work == NULL || handler == NULL) {
-		osal_log("Delayed work or handler is NULL\n");
-		return OSAL_FAILURE;
+	osal_rtt_delayed_work *internal;
+
+	if (work == NULL || handler == NULL || work->work != NULL) {
+		osal_log("Invalid parameter\n");
+		return OSAL_EINVAL;
 	}
 
+	internal = rt_malloc(sizeof(*internal));
+	if (internal == NULL) {
+		return OSAL_ENOMEM;
+	}
+	rt_memset(internal, 0, sizeof(*internal));
+
+	internal->owner = work;
+	internal->queue = rt_workqueue_create("osal_dwork", 2048,
+					      RT_THREAD_PRIORITY_MAX - 2);
+	internal->state_mutex = rt_mutex_create("osal_dwork_state",
+						RT_IPC_FLAG_PRIO);
+	internal->operation_mutex = rt_mutex_create("osal_dwork_op",
+						    RT_IPC_FLAG_PRIO);
+	if (internal->queue == NULL || internal->state_mutex == NULL ||
+	    internal->operation_mutex == NULL) {
+		if (internal->queue != NULL) {
+			rt_workqueue_destroy(internal->queue);
+		}
+		if (internal->state_mutex != NULL) {
+			rt_mutex_delete(internal->state_mutex);
+		}
+		if (internal->operation_mutex != NULL) {
+			rt_mutex_delete(internal->operation_mutex);
+		}
+		rt_free(internal);
+		return OSAL_ENOMEM;
+	}
+
+	rt_work_init(&internal->work, delayedwork_callback, internal);
 	work->handler = handler;
-	work->work = NULL;
+	work->work = internal;
 
 	return OSAL_SUCCESS;
 }
-// EXPORT_SYMBOL(osal_delayedwork_init);
-
-void osal_delayedwork_destroy(osal_delayedwork *work)
-{
-	if (work == NULL) {
-		osal_log("Delayed work is NULL\n");
-		return;
-	}
-
-	// rt_spin_lock(&lock);
-
-	rt_list_t *list_node;
-	rt_list_t *next;
-
-	rt_list_for_each_safe(list_node, next, &dw_list) {
-		dw_node *dw_node = rt_list_entry(list_node, struct dw_node_, node);
-		if (dw_node->delayedwork == work) {
-			rt_list_remove(list_node);
-			if (dw_node->detached) {
-				rt_timer_delete(dw_node->timer);
-			}
-			rt_free(dw_node);
-		}
-	}
-
-	// rt_spin_unlock(&lock);
-
-	work->work = NULL;
-}
-// EXPORT_SYMBOL(osal_delayedwork_destroy);
 
 int osal_delayedwork_schedule(osal_delayedwork *work, int timeout)
 {
-	if (work == NULL || timeout < 0) {
-		osal_log("Invalid parameters\n");
-		return OSAL_FAILURE;
+	osal_rtt_delayed_work *internal;
+	rt_err_t ret;
+
+	if (work == NULL || work->work == NULL || timeout < 0) {
+		osal_log("Invalid parameter\n");
+		return OSAL_EINVAL;
+	}
+	if ((rt_tick_t)timeout >= RT_TICK_MAX / 2) {
+		return OSAL_EOVERFLOW;
 	}
 
-	dw_node *node = rt_malloc(sizeof(dw_node));
-	if (node == NULL) {
-		osal_log("Memory allocation failed\n");
+	internal = work->work;
+	rt_mutex_take(internal->operation_mutex, RT_WAITING_FOREVER);
+	rt_mutex_take(internal->state_mutex, RT_WAITING_FOREVER);
+	if (internal->queued) {
+		rt_mutex_release(internal->state_mutex);
+		rt_mutex_release(internal->operation_mutex);
+		return OSAL_SUCCESS;
+	}
+	internal->queued = RT_TRUE;
+	rt_mutex_release(internal->state_mutex);
+
+	ret = rt_workqueue_submit_work(internal->queue, &internal->work,
+				       (rt_tick_t)timeout);
+	if (ret != RT_EOK) {
+		rt_mutex_take(internal->state_mutex, RT_WAITING_FOREVER);
+		internal->queued = RT_FALSE;
+		rt_mutex_release(internal->state_mutex);
+		rt_mutex_release(internal->operation_mutex);
 		return OSAL_FAILURE;
 	}
-
-	node->timer = rt_malloc(sizeof(struct rt_timer));
-	if (node->timer == NULL) {
-		osal_log("Timer memory allocation failed\n");
-		rt_free(node);
-		return OSAL_FAILURE;
-	}
-
-	node->delayedwork = work;
-	node->detached = FALSE; // 初始化 detached 标志
-	rt_list_init(&node->node);
-
-	char timer_name[32];
-	rt_snprintf(timer_name, sizeof(timer_name), "dw_timer_%d", timer_counter++);
-
-	rt_timer_init(node->timer, timer_name, delayedwork_timer_callback, node, timeout, RT_TIMER_FLAG_ONE_SHOT);
-	if (node->timer == NULL) {
-		osal_log("Timer initialization failed\n");
-		rt_free(node);
-		return OSAL_FAILURE;
-	}
-
-	work->work = node;
-
-	rt_spin_lock(&lock);
-	rt_list_insert_after(&dw_list, &node->node);
-	rt_spin_unlock(&lock);
-
-	if (rt_timer_start(node->timer) != RT_EOK) {
-		osal_log("Timer start failed\n");
-		rt_spin_lock(&lock);
-		rt_list_remove(&node->node);
-		rt_spin_unlock(&lock);
-		rt_timer_detach(node->timer);
-		rt_free(node->timer);
-		rt_free(node);
-		return OSAL_FAILURE;
-	}
+	rt_mutex_release(internal->operation_mutex);
 
 	return OSAL_SUCCESS;
 }
-// EXPORT_SYMBOL(osal_delayedwork_schedule);
+
+static int delayedwork_cancel_locked(osal_rtt_delayed_work *internal)
+{
+	for (;;) {
+		(void)rt_workqueue_cancel_work_sync(internal->queue,
+						    &internal->work);
+
+		rt_mutex_take(internal->state_mutex, RT_WAITING_FOREVER);
+		if (!internal->queued && !internal->running) {
+			internal->queued = RT_FALSE;
+			rt_mutex_release(internal->state_mutex);
+			return OSAL_SUCCESS;
+		}
+		rt_mutex_release(internal->state_mutex);
+	}
+}
 
 int osal_delayedwork_cancel_sync(osal_delayedwork *work)
 {
-	if (work == NULL) {
-		osal_log("Delayed work is NULL\n");
-		return OSAL_FAILURE;
+	osal_rtt_delayed_work *internal;
+	int ret;
+
+	if (work == NULL || work->work == NULL) {
+		osal_log("Invalid parameter\n");
+		return OSAL_EINVAL;
 	}
 
-	rt_spin_lock(&lock);
+	internal = work->work;
+	rt_mutex_take(internal->operation_mutex, RT_WAITING_FOREVER);
+	ret = delayedwork_cancel_locked(internal);
+	rt_mutex_release(internal->operation_mutex);
 
-	dw_node *node = (dw_node *)work->work;
-	if (node == NULL) {
-		rt_spin_unlock(&lock);
-		osal_log("Delayed work node is NULL\n");
-		return OSAL_FAILURE;
-	}
-
-	if (!rt_list_isempty(&node->node)) {
-		rt_list_remove(&node->node);
-	}
-	rt_spin_unlock(&lock);
-
-	if (node->timer == NULL) {
-		osal_log("Timer is NULL\n");
-		work->work = NULL;
-		return OSAL_FAILURE;
-	}
-
-	if (node->detached) {
-		osal_log("Timer already detached\n");
-		work->work = NULL;
-		return OSAL_FAILURE;
-	}
-
-	if (rt_timer_stop(node->timer) != RT_EOK) {
-		osal_log("Failed to stop timer\n");
-	}
-
-	rt_timer_detach(node->timer);
-	node->detached = TRUE;
-	work->work = NULL;
-
-	return OSAL_SUCCESS;
+	return ret;
 }
-// EXPORT_SYMBOL(osal_delayedwork_cancel_sync);
 
-/**
- * this inner implementation is meaningless in single-core cpu
- * in case of we use multi-core cpu, we reserve it
- */
-int init_delayed_work(void)
+void osal_delayedwork_destroy(osal_delayedwork *work)
 {
-	rt_list_init(&dw_list);
-	rt_spin_lock_init(&lock);
-	osal_log("init_delayed_work success!\n");
-	return RT_EOK;
+	osal_rtt_delayed_work *internal;
+
+	if (work == NULL || work->work == NULL) {
+		osal_log("Invalid parameter\n");
+		return;
+	}
+
+	internal = work->work;
+	rt_mutex_take(internal->operation_mutex, RT_WAITING_FOREVER);
+	if (delayedwork_cancel_locked(internal) == OSAL_SUCCESS) {
+		rt_workqueue_destroy(internal->queue);
+		rt_mutex_release(internal->operation_mutex);
+		rt_mutex_delete(internal->operation_mutex);
+		rt_mutex_delete(internal->state_mutex);
+		rt_free(internal);
+		work->work = NULL;
+	} else {
+		rt_mutex_release(internal->operation_mutex);
+	}
 }
-INIT_PREV_EXPORT(init_delayed_work);

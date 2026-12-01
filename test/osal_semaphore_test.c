@@ -4,6 +4,7 @@ void osal_semaphore_test(void)
 {
     int all_success = 1; // Flag to track overall success
     osal_semaphore sem;
+    int ret;
     sem.sem = NULL;
 
     osal_test_log("Starting osal_semaphore test...\n");
@@ -25,7 +26,8 @@ void osal_semaphore_test(void)
         osal_sem_up(&sem);
     }
 
-    if (osal_sem_trydown(&sem) != 0)
+    ret = osal_sem_trydown(&sem);
+    if (ret != OSAL_STATUS_ACQUIRED)
     {
         osal_test_log("[failed] osal_sem_trydown\n");
         all_success = 0;
@@ -36,15 +38,26 @@ void osal_semaphore_test(void)
         osal_sem_up(&sem);
     }
 
-    if (osal_sem_down_timeout(&sem, 2000) != 0)
+    /* An empty semaphore must report contention as 1, not an errno. */
+    ret = osal_sem_trydown(&sem);
+    if (ret != OSAL_STATUS_NOT_ACQUIRED)
     {
-        osal_test_log("[failed] osal_sem_down_timeout\n");
+        osal_test_log("[failed] osal_sem_trydown contention: %d\n", ret);
         all_success = 0;
     }
-    else
+
+    ret = osal_sem_down_timeout(&sem, osal_msecs_to_jiffies(50));
+    if (ret != OSAL_ETIMEDOUT)
     {
-        msleep(100);
-        osal_sem_up(&sem);
+        osal_test_log("[failed] osal_sem_down_timeout timeout: %d\n", ret);
+        all_success = 0;
+    }
+
+    osal_sem_up(&sem);
+    if (osal_sem_down_timeout(&sem, osal_msecs_to_jiffies(50)) != OSAL_SUCCESS)
+    {
+        osal_test_log("[failed] osal_sem_down_timeout acquire\n");
+        all_success = 0;
     }
 
     osal_sem_destroy(&sem);
@@ -61,4 +74,4 @@ void osal_semaphore_test(void)
     osal_test_log("osal_semaphore test completed.\n");
 }
 
-OSAL_CMD_EXPORT(osal_semaphore_test, Test sem operations);
+OSAL_CMD_EXPORT(osal_semaphore_test, "Test sem operations");

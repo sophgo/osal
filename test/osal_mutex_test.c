@@ -111,4 +111,4 @@ void osal_mutex_test(void)
 
 	osal_test_log("osal_mutex test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_mutex_test, Test mutex operations);
+OSAL_CMD_EXPORT(osal_mutex_test, "Test mutex operations");

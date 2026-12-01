@@ -1,5 +1,6 @@
 #include <rtthread.h>
 #include <stdio.h>
+#include <limits.h>
 #include "osal.h"
 #include "osal_inner.h"
 
@@ -51,7 +52,7 @@ int osal_sem_down(osal_semaphore *sem)
 		return OSAL_FAILURE;
 	}
 
-	if (rt_sem_take((rt_sem_t)sem->sem, RT_WAITING_NO) != RT_EOK) {
+	if (rt_sem_take((rt_sem_t)sem->sem, RT_WAITING_FOREVER) != RT_EOK) {
 		osal_log("sem down failed!\n");
 		return OSAL_FAILURE;
 	}
@@ -67,7 +68,13 @@ int osal_sem_down_interruptible(osal_semaphore *sem)
 		return OSAL_FAILURE;
 	}
 
-	if (rt_sem_take_interruptible((rt_sem_t)sem->sem, RT_WAITING_NO) != RT_EOK) {
+	rt_err_t ret = rt_sem_take_interruptible((rt_sem_t)sem->sem,
+						 RT_WAITING_FOREVER);
+
+	if (ret == -RT_ETIMEOUT || ret == -RT_EINTR) {
+		return OSAL_EINTR;
+	}
+	if (ret != RT_EOK) {
 		osal_log("sem down failed!\n");
 		return OSAL_FAILURE;
 	}
@@ -85,7 +92,7 @@ int osal_sem_trydown(osal_semaphore *sem)
 
 	if (rt_sem_trytake((rt_sem_t)sem->sem) != RT_EOK) {
 		osal_log("sem down timeout\n");
-		return OSAL_FAILURE;
+		return OSAL_STATUS_NOT_ACQUIRED;
 	}
 
 	return OSAL_SUCCESS;
@@ -94,17 +101,33 @@ int osal_sem_trydown(osal_semaphore *sem)
 
 int osal_sem_down_timeout(osal_semaphore *sem, unsigned int timeout)
 {
+	uint64_t deadline;
+	uint64_t remaining;
+	rt_int32_t wait;
+	rt_err_t ret;
+
 	if (sem == NULL || sem->sem == NULL) {
 		osal_log("sem is null!\n");
-		return OSAL_FAILURE;
+		return OSAL_EINVAL;
 	}
 
-	if (rt_sem_take((rt_sem_t)sem->sem, 3000) != RT_EOK) {
-		osal_log("sem down timeout\n");
+	deadline = (uint64_t)rt_tick_get() + timeout;
+	for (;;) {
+		remaining = deadline - (uint64_t)rt_tick_get();
+		wait = remaining > INT_MAX ? INT_MAX : (rt_int32_t)remaining;
+		ret = rt_sem_take((rt_sem_t)sem->sem, wait);
+		if (ret == RT_EOK) {
+			return OSAL_SUCCESS;
+		}
+		if (ret == -RT_ETIMEOUT) {
+			if (remaining <= (uint64_t)wait) {
+				return OSAL_ETIMEDOUT;
+			}
+			continue;
+		}
+		osal_log("sem down failed, ret=%ld\n", (long)ret);
 		return OSAL_FAILURE;
 	}
-
-	return OSAL_SUCCESS;
 }
 // EXPORT_SYMBOL(osal_sem_down_timeout);
 

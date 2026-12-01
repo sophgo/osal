@@ -59,4 +59,4 @@ void osal_workqueue_test(void)
 
 	osal_test_log("osal_workqueue test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_workqueue_test, Test workqueue operations);
+OSAL_CMD_EXPORT(osal_workqueue_test, "Test workqueue operations");

@@ -169,7 +169,7 @@ void osal_atomic_test(void)
 		}
 	}
 }
-OSAL_CMD_EXPORT(osal_atomic_test, Test atomic operations);
+OSAL_CMD_EXPORT(osal_atomic_test, "Test atomic operations");
 
 // test thread handler function - test inc/dec operations
 int test_atomic_inc_dec(void* arg)
@@ -397,4 +397,4 @@ void osal_atomic_multi_test(void)
 		}
 	}
 }
-OSAL_CMD_EXPORT(osal_atomic_multi_test, Test atomic multi - thread operations);
+OSAL_CMD_EXPORT(osal_atomic_multi_test, "Test atomic multi - thread operations");

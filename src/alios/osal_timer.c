@@ -1,175 +1,372 @@
+#include <errno.h>
+#include <limits.h>
 #include <aos/kernel.h>
-#include <aos/debug.h>
-#include <aos/list.h>
-#include <drv/tick.h>
-
 #include "osal.h"
 #include "osal_inner.h"
 
-#define US_TO_SEC  1000000
+#define NS_TO_US 1000ULL
 
-struct timer_list_info {
-    aos_timer_t time_list;
-    unsigned long private_data; // struct timer_list removed member "data" since 4.15
+struct osal_timer_data {
+	aos_timer_t timer;
+	unsigned long private_data;
+	int active;
 };
 
-typedef void (*timer_callback_fun)(aos_timer_t *);
+struct osal_hrtimer_data {
+	aos_timer_t timer;
+	osal_hrtimer *owner;
+};
 
-void timer_handler_adapter(void *arg1, void *arg2) {
-    osal_timer *my_timer = (osal_timer *)arg2;
+static void osal_timer_barrier_handler(void *native_timer, void *argument)
+{
+	aos_sem_t *completion = argument;
 
-    if (my_timer->handler) {
-        ((timer_callback_fun)(my_timer->handler))
-            (&(((struct timer_list_info *)(my_timer->timer))->time_list));
-    }
+	(void)native_timer;
+	(void)aos_sem_signal(completion);
 }
 
-unsigned long osal_timer_get_private_data(const void *sys_data) // sys_data = struct timer_list
+static int osal_aos_timer_destroy_sync(aos_timer_t *timer)
 {
-    struct timer_list_info *list_info = NULL;
-    if (sys_data == NULL) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return 0;
-    }
-    list_info = aos_container_of(sys_data, struct timer_list_info, time_list);
-    return list_info->private_data;
+	aos_timer_t barrier = NULL;
+	aos_sem_t completion = NULL;
+	int ret;
+
+	if (aos_sem_new(&completion, 0) != 0 ||
+	    aos_timer_new_ext(&barrier, osal_timer_barrier_handler,
+			      &completion, 1, 0, 0) != 0) {
+		if (completion != NULL) {
+			aos_sem_free(&completion);
+		}
+		if (barrier != NULL) {
+			aos_timer_free(&barrier);
+		}
+		return OSAL_ENOMEM;
+	}
+
+	(void)aos_timer_stop(timer);
+	aos_timer_free(timer);
+
+	/* Rhino timer commands are FIFO.  The barrier callback proves that the
+	 * preceding stop/delete commands have been processed by timer_task. */
+	ret = aos_timer_start(&barrier);
+	if (ret == 0) {
+		ret = aos_sem_wait(&completion, AOS_WAIT_FOREVER);
+	}
+	aos_timer_free(&barrier);
+	aos_sem_free(&completion);
+
+	return ret == 0 ? OSAL_SUCCESS : OSAL_FAILURE;
+}
+
+static int osal_aos_interval_valid(unsigned long interval)
+{
+	return interval > 0 && interval <= INT_MAX;
+}
+
+static void osal_hrtimer_callback(void *native_timer, void *argument)
+{
+	struct osal_hrtimer_data *data = argument;
+
+	(void)native_timer;
+	if (data->owner->handler != NULL &&
+	    data->owner->handler(data->owner) == OSAL_HRTIMER_RESTART &&
+	    osal_aos_interval_valid(data->owner->interval)) {
+		aos_timer_change_once(&data->timer, data->owner->interval);
+		(void)aos_timer_start(&data->timer);
+	}
+}
+
+int osal_hrtimer_create(osal_hrtimer *hrtimer)
+{
+	struct osal_hrtimer_data *data;
+
+	if (hrtimer == NULL || hrtimer->timer != NULL ||
+	    hrtimer->handler == NULL || hrtimer->interval == 0) {
+		osal_log("parameter invalid\n");
+		return OSAL_EINVAL;
+	}
+	if (!osal_aos_interval_valid(hrtimer->interval)) {
+		return OSAL_EOVERFLOW;
+	}
+
+	data = malloc(sizeof(*data));
+	if (data == NULL) {
+		return OSAL_ENOMEM;
+	}
+	data->owner = hrtimer;
+	data->timer = NULL;
+
+	if (aos_timer_new_ext(&data->timer, osal_hrtimer_callback, data, 1, 0,
+			      0) != 0) {
+		free(data);
+		return OSAL_ENOMEM;
+	}
+	hrtimer->timer = data;
+
+	return OSAL_SUCCESS;
+}
+
+int osal_hrtimer_start(osal_hrtimer *hrtimer)
+{
+	struct osal_hrtimer_data *data;
+
+	if (hrtimer == NULL || hrtimer->timer == NULL) {
+		return OSAL_EINVAL;
+	}
+
+	data = hrtimer->timer;
+	if (!osal_aos_interval_valid(hrtimer->interval)) {
+		return OSAL_EOVERFLOW;
+	}
+
+	aos_timer_change_once(&data->timer, hrtimer->interval);
+	return aos_timer_start(&data->timer);
+}
+
+int osal_hrtimer_destroy(osal_hrtimer *hrtimer)
+{
+	struct osal_hrtimer_data *data;
+	int ret;
+
+	if (hrtimer == NULL || hrtimer->timer == NULL) {
+		return OSAL_EINVAL;
+	}
+
+	data = hrtimer->timer;
+	ret = osal_aos_timer_destroy_sync(&data->timer);
+	free(data);
+	hrtimer->timer = NULL;
+
+	return ret;
+}
+
+static void osal_timer_callback(void *native_timer, void *argument)
+{
+	osal_timer *timer = argument;
+	struct osal_timer_data *data;
+
+	(void)native_timer;
+	if (timer->handler != NULL) {
+		data = timer->timer;
+		timer->handler((unsigned long)&data->timer);
+	}
+}
+
+unsigned long osal_timer_get_private_data(const void *sys_data)
+{
+	const struct osal_timer_data *data;
+
+	if (sys_data == NULL) {
+		return 0;
+	}
+
+	data = osal_container_of(sys_data, struct osal_timer_data, timer);
+	return data->private_data;
 }
 
 int osal_timer_init(osal_timer *timer)
 {
-    struct timer_list_info *time_info = NULL;
+	struct osal_timer_data *data;
 
-    if ((timer == NULL) || (timer->timer != NULL || timer->handler == NULL)) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
-
-	if (timer->interval <= 0) {
-		osal_log("timer->interval=%d parameter invalid!\n", timer->interval);
-		return OSAL_FAILURE;
+	if (timer == NULL || timer->timer != NULL || timer->handler == NULL ||
+	    timer->interval == 0) {
+		osal_log("parameter invalid\n");
+		return OSAL_EINVAL;
+	}
+	if (timer->interval > INT_MAX) {
+		return OSAL_EOVERFLOW;
 	}
 
-    time_info = (struct timer_list_info *)aos_malloc(sizeof(struct timer_list_info));
-    if (time_info == NULL) {
-        osal_log("malloc error!\n");
-        return OSAL_FAILURE;
-    }
+	data = malloc(sizeof(*data));
+	if (data == NULL) {
+		return OSAL_ENOMEM;
+	}
+	data->private_data = timer->data;
+	data->timer = NULL;
+	data->active = 0;
+	timer->timer = data;
 
-    time_info->private_data = timer->data;
-    timer->timer = time_info;
+	if (aos_timer_new_ext(&data->timer, osal_timer_callback, timer,
+			      timer->interval, 1, 0) != 0) {
+		free(data);
+		timer->timer = NULL;
+		return OSAL_ENOMEM;
+	}
 
-    return aos_timer_new_ext((aos_timer_t *)&(time_info->time_list),
-        timer_handler_adapter, timer, timer->interval, 1, 0);
+	return OSAL_SUCCESS;
 }
 
 int osal_timer_mod(osal_timer *timer, unsigned int interval)
 {
-    if ((timer == NULL) || (timer->timer == NULL) || interval <= 0) {
-        osal_log("interval=%d parameter invalid! caller: %p\n", interval, __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
+	struct osal_timer_data *data;
+	int ret;
 
-    aos_timer_change((aos_timer_t *)&(((struct timer_list_info *)
-        (timer->timer))->time_list), interval);
-    timer->interval = interval;
+	if (timer == NULL || timer->timer == NULL || interval == 0) {
+		return OSAL_EINVAL;
+	}
+	if (interval > INT_MAX) {
+		return OSAL_EOVERFLOW;
+	}
 
-    return OSAL_SUCCESS;
+	data = timer->timer;
+	ret = aos_timer_change(&data->timer, interval);
+	if (ret != 0) {
+		return ret;
+	}
+	timer->interval = interval;
+
+	ret = aos_timer_start(&data->timer);
+	if (ret == 0 || ret == -EBUSY) {
+		data->active = 1;
+		return OSAL_SUCCESS;
+	}
+
+	return ret;
 }
 
 int osal_timer_start(osal_timer *timer)
 {
-    if ((timer == NULL) || (timer->timer == NULL)) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
+	struct osal_timer_data *data;
+	int ret;
 
-    return aos_timer_start((aos_timer_t *)&(((struct timer_list_info *)
-        (timer->timer))->time_list));
+	if (timer == NULL || timer->timer == NULL) {
+		return OSAL_EINVAL;
+	}
+
+	data = timer->timer;
+	ret = aos_timer_start(&data->timer);
+	if (ret == 0 || ret == -EBUSY) {
+		data->active = 1;
+		return OSAL_SUCCESS;
+	}
+
+	return ret;
+}
+
+int osal_timer_start_on(osal_timer *timer, unsigned long delay, int cpu)
+{
+	(void)delay;
+	(void)cpu;
+	if (timer == NULL || timer->timer == NULL) {
+		return OSAL_EINVAL;
+	}
+
+	return OSAL_ENOSYS;
 }
 
 int osal_timer_stop(osal_timer *timer)
 {
-    if ((timer == NULL) || (timer->timer == NULL)) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
+	struct osal_timer_data *data;
+	int was_active;
+	int ret;
 
-    return aos_timer_stop((aos_timer_t *)&(((struct timer_list_info *)
-        (timer->timer))->time_list));
+	if (timer == NULL || timer->timer == NULL) {
+		return OSAL_EINVAL;
+	}
+
+	data = timer->timer;
+	was_active = data->active;
+	ret = aos_timer_stop(&data->timer);
+	if (ret != 0) {
+		return ret;
+	}
+	data->active = 0;
+
+	return was_active ? 1 : 0;
+}
+
+static int osal_timer_destroy_common(osal_timer *timer)
+{
+	struct osal_timer_data *data;
+	int ret;
+
+	data = timer->timer;
+	ret = osal_aos_timer_destroy_sync(&data->timer);
+	free(data);
+	timer->timer = NULL;
+
+	return ret;
 }
 
 int osal_timer_destroy(osal_timer *timer)
 {
-    if ((timer == NULL) || (timer->timer == NULL)) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
+	if (timer == NULL || timer->timer == NULL) {
+		return OSAL_EINVAL;
+	}
 
-    aos_timer_free((aos_timer_t *)&(((struct timer_list_info *)
-        (timer->timer))->time_list));
-    aos_free(timer->timer);
-    timer->timer = NULL;
-
-    return OSAL_SUCCESS;
+	return osal_timer_destroy_common(timer);
 }
 
 int osal_timer_destroy_sync(osal_timer *timer)
 {
-    if ((timer == NULL) || (timer->timer == NULL)) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
-
-    aos_timer_free((aos_timer_t *)&(((struct timer_list_info *)
-        (timer->timer))->time_list));
-    aos_free(timer->timer);
-    timer->timer = NULL;
-
-    return OSAL_SUCCESS;
-}
-
-void osal_gettimeofday(osal_timeval *tv)
-{
-    if (tv == NULL) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return;
-    }
-
-    unsigned long long time_us = csi_tick_get_us();
-    tv->tv_sec = time_us / US_TO_SEC;
-    tv->tv_usec = time_us % US_TO_SEC;
-}
-
-long osal_timeval_sub(osal_timeval end, osal_timeval start)
-{
-	long ts_us;
-	long ts_s;
-
-	ts_s = end.tv_sec - start.tv_sec;
-
-	if (end.tv_usec < start.tv_usec) {
-		ts_us = 1000000 + end.tv_usec - start.tv_usec;
-		ts_s--;
-	} else {
-		ts_us = end.tv_usec - start.tv_usec;
+	if (timer == NULL || timer->timer == NULL) {
+		return OSAL_EINVAL;
 	}
 
-	ts_us += 1000000 * ts_s;
-
-	return ts_us;
-}
-
-unsigned int osal_jiffies_to_msecs(const unsigned int n)
-{
-    return aos_kernel_tick2ms(n);
-}
-
-unsigned long osal_msecs_to_jiffies(const unsigned int m)
-{
-    return aos_kernel_ms2tick(m);
+	return osal_timer_destroy_common(timer);
 }
 
 unsigned long long osal_sched_clock(void)
 {
-    return csi_tick_get_us();
+	return aos_now();
+}
+
+unsigned long long osal_get_jiffies(void)
+{
+	return aos_sys_tick_get();
+}
+
+unsigned long osal_msecs_to_jiffies(const unsigned int m)
+{
+	return aos_kernel_ms2tick(m);
+}
+
+unsigned int osal_jiffies_to_msecs(const unsigned int n)
+{
+	uint64_t value = aos_kernel_tick2ms(n);
+
+	return value > UINT_MAX ? UINT_MAX : (unsigned int)value;
+}
+
+static void osal_now_to_timeval(unsigned long long now_ns, osal_timeval *tv)
+{
+	tv->tv_sec = now_ns / 1000000000ULL;
+	tv->tv_usec = now_ns % 1000000000ULL / NS_TO_US;
+}
+
+void osal_gettimeofday(osal_timeval *tv)
+{
+	if (tv == NULL) {
+		return;
+	}
+
+	osal_now_to_timeval(aos_now(), tv);
+}
+
+void osal_time_get_ts64(osal_timeval *tv)
+{
+	osal_gettimeofday(tv);
+}
+
+void osal_time_get_real_ts64(osal_timeval *tv)
+{
+	osal_gettimeofday(tv);
+}
+
+void osal_time_get_boottime_ts64(osal_timeval *tv)
+{
+	osal_gettimeofday(tv);
+}
+
+void osal_time_get_raw_ts64(osal_timeval *tv)
+{
+	osal_gettimeofday(tv);
+}
+
+long osal_timeval_sub(osal_timeval end, osal_timeval start)
+{
+	long seconds = end.tv_sec - start.tv_sec;
+	long useconds = end.tv_usec - start.tv_usec;
+
+	return seconds * 1000000L + useconds;
 }

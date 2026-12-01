@@ -38,6 +38,20 @@ char *osal_strrchr(const char *s, int c)
     return strrchr(s, c);
 }
 
+char *osal_strnchr(const char *s, int count, int c)
+{
+    while (count-- > 0) {
+        if (*s == (char)c) {
+            return (char *)s;
+        }
+        if (*s == '\0') {
+            break;
+        }
+        s++;
+    }
+    return NULL;
+}
+
 char *osal_strstr(const char *s1, const char *s2)
 {
     return strstr(s1, s2);
@@ -108,6 +122,19 @@ void *osal_memchr_inv(const void *start, int c, int bytes)
         p++;
     }
     return NULL;
+}
+
+void *osal_memscan(void *addr, int c, int size)
+{
+    unsigned char *p = addr;
+
+    while (size-- > 0) {
+        if (*p != (unsigned char)c) {
+            break;
+        }
+        p++;
+    }
+    return p;
 }
 
 unsigned long long osal_strtoull(const char *cp, char **endp, unsigned int base)

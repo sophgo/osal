@@ -43,7 +43,7 @@ void osal_rwlock_test(void)
 
 	osal_test_log("osal_rwlock test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_rwlock_test, Test rwlock operations);
+OSAL_CMD_EXPORT(osal_rwlock_test, "Test rwlock operations");
 
 int test_read_thread_handler(void *data)
 {
@@ -116,4 +116,4 @@ void osal_rwlock_multi_test(void)
 		osal_kthread_destroy(task[i], 1);
 	}
 }
-OSAL_CMD_EXPORT(osal_rwlock_multi_test, Test rwlock operations);
+OSAL_CMD_EXPORT(osal_rwlock_multi_test, "Test rwlock operations");

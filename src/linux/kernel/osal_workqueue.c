@@ -119,9 +119,8 @@ int osal_workqueue_schedule(osal_workqueue *work)
     if (work == NULL || work->work == NULL) {
         return OSAL_FAILURE;
     }
-    if (!schedule_work(work->work)) {
-        return OSAL_FAILURE;
-    }
+    /* A false return means the valid work was already pending. */
+    (void)schedule_work(work->work);
     return OSAL_SUCCESS;
 }
 EXPORT_SYMBOL(osal_workqueue_schedule);
@@ -131,9 +130,8 @@ int osal_workqueue_schedule_highpri(osal_workqueue *work)
     if (work == NULL || work->work == NULL) {
         return OSAL_FAILURE;
     }
-    if (!queue_work(system_highpri_wq, work->work)) {
-        return OSAL_FAILURE;
-    }
+    /* A false return means the valid work was already pending. */
+    (void)queue_work(system_highpri_wq, work->work);
     return OSAL_SUCCESS;
 }
 EXPORT_SYMBOL(osal_workqueue_schedule_highpri);
@@ -141,6 +139,7 @@ EXPORT_SYMBOL(osal_workqueue_schedule_highpri);
 void osal_workqueue_destroy(osal_workqueue *work)
 {
     if ((work != NULL) && (work->work != NULL)) {
+        cancel_work_sync((struct work_struct *)work->work);
         osal_del_work(work->work);
         kfree((struct work_struct *)work->work);
         work->work = NULL;
@@ -162,7 +161,6 @@ int osal_workqueue_flush(osal_workqueue *work)
         return OSAL_FAILURE;
     }
     flush_work(work->work);
-    cancel_work_sync(work->work); // Force cancellation and wait for completion (if executing)
     return OSAL_SUCCESS;
 }
 EXPORT_SYMBOL(osal_workqueue_flush);

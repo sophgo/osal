@@ -124,6 +124,7 @@ static int osal_del_dwork(const struct delayed_work *dwork)
 void osal_delayedwork_destroy(osal_delayedwork *work)
 {
     if ((work != NULL) && (work->work != NULL)) {
+        cancel_delayed_work_sync((struct delayed_work *)work->work);
         osal_del_dwork(work->work);
         kfree((struct delayed_work *)work->work);
         work->work = NULL;
@@ -137,7 +138,10 @@ int osal_delayedwork_schedule(osal_delayedwork *work, int timeout)
         osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
         return OSAL_FAILURE;
     }
-    schedule_delayed_work(work->work, osal_msecs_to_jiffies(timeout));
+    if (timeout < 0) {
+        return OSAL_EINVAL;
+    }
+    schedule_delayed_work(work->work, (unsigned long)timeout);
     return OSAL_SUCCESS;
 }
 EXPORT_SYMBOL(osal_delayedwork_schedule);

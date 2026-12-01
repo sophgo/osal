@@ -447,4 +447,4 @@ void osal_string_test(void)
 
 	osal_test_log("osal_string test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_string_test, Test string operations);
+OSAL_CMD_EXPORT(osal_string_test, "Test string operations");

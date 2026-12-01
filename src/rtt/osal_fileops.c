@@ -1,10 +1,20 @@
-#include <dfs_file.h>
-#include <dfs_posix.h>
 #include <string.h>
 #include <stdio.h>
-#include <unistd.h>
 #include "osal.h"
 #include "osal_inner.h"
+
+/*
+ * File operations are backed by RT-Thread's DFS POSIX layer.  Only build the
+ * real implementation when DFS is configured; otherwise provide stubs so the
+ * OSAL layer still links on profiles without a filesystem (e.g. the media
+ * M-mode build, which has no caller of these APIs).
+ */
+#ifdef RT_USING_DFS
+
+#include <errno.h>
+#include <unistd.h>
+#include <dfs_file.h>
+#include <dfs_posix.h>
 
 void *osal_klib_fopen(const char *file, int flags, int mode)
 {
@@ -165,3 +175,54 @@ int osal_klib_ftruncate(void *filp, unsigned long len)
 	return OSAL_SUCCESS;
 }
 // EXPORT_SYMBOL(osal_klib_ftruncate);
+
+#else /* !RT_USING_DFS: no filesystem configured — stub out file operations. */
+
+void *osal_klib_fopen(const char *file, int flags, int mode)
+{
+	(void)file; (void)flags; (void)mode;
+	osal_log("file ops unavailable: RT_USING_DFS not enabled\n");
+	return NULL;
+}
+
+void osal_klib_fclose(void *filp)
+{
+	(void)filp;
+}
+
+int osal_klib_fwrite(const char *buf, unsigned long size, void *filp)
+{
+	(void)buf; (void)size; (void)filp;
+	return OSAL_FAILURE;
+}
+
+int osal_klib_fread(char *buf, unsigned long size, void *filp)
+{
+	(void)buf; (void)size; (void)filp;
+	return OSAL_FAILURE;
+}
+
+int osal_klib_fseek(long long offset, int whence, void *filp)
+{
+	(void)offset; (void)whence; (void)filp;
+	return OSAL_FAILURE;
+}
+
+void osal_klib_fsync(void *filp)
+{
+	(void)filp;
+}
+
+int osal_klib_unlink(const char *path)
+{
+	(void)path;
+	return OSAL_FAILURE;
+}
+
+int osal_klib_ftruncate(void *filp, unsigned long len)
+{
+	(void)filp; (void)len;
+	return OSAL_FAILURE;
+}
+
+#endif /* RT_USING_DFS */

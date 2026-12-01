@@ -1,109 +1,212 @@
-#include <stdio.h>
 #include <rtthread.h>
+#include <stdio.h>
+#include <limits.h>
 #include "osal.h"
 #include "osal_inner.h"
 
-static uint32_t event_counter = 0;
+typedef struct {
+	rt_mutex_t mutex;
+	rt_sem_t sem;
+	volatile rt_bool_t all_done;
+	rt_uint32_t waiters;
+} osal_rtt_completion;
+
+static rt_err_t osal_rtt_sem_take_until(rt_sem_t sem, uint64_t deadline)
+{
+	for (;;) {
+		uint64_t remaining = deadline - (uint64_t)rt_tick_get();
+		rt_int32_t wait_time;
+		rt_err_t ret;
+
+		if (remaining == 0) {
+			return -RT_ETIMEOUT;
+		}
+
+		wait_time = remaining > INT_MAX ? INT_MAX : (rt_int32_t)remaining;
+		ret = rt_sem_take(sem, wait_time);
+		if (ret != -RT_ETIMEOUT || remaining <= (uint64_t)wait_time) {
+			return ret;
+		}
+	}
+}
 
 int osal_completion_init(osal_completion *com)
 {
-	if (com == NULL || com->completion != NULL) {
-		osal_log("parameter invalid!\n");
-		return OSAL_FAILURE;
-	}
-	char event_name[RT_NAME_MAX];
-	snprintf(event_name, sizeof(event_name), "completion_event_%d", event_counter++);
+	osal_rtt_completion *internal;
+	static rt_uint32_t index;
+	char name[RT_NAME_MAX];
+	char mutex_name[RT_NAME_MAX];
 
-	com->completion = rt_event_create(event_name, RT_IPC_FLAG_FIFO);
-	if (com->completion == NULL) {
-		osal_log("Failed to create event\n");
-		return OSAL_FAILURE;
+	if (com == NULL || com->completion != NULL) {
+		osal_log("parameter invalid\n");
+		return OSAL_EINVAL;
 	}
+
+	internal = rt_malloc(sizeof(*internal));
+	if (internal == NULL) {
+		return OSAL_ENOMEM;
+	}
+	rt_memset(internal, 0, sizeof(*internal));
+
+	(void)snprintf(name, sizeof(name), "osal_cmpl_%u", index++);
+	(void)snprintf(mutex_name, sizeof(mutex_name), "osal_cmplm_%u", index);
+	internal->mutex = rt_mutex_create(mutex_name, RT_IPC_FLAG_PRIO);
+	if (internal->mutex == NULL) {
+		rt_free(internal);
+		return OSAL_ENOMEM;
+	}
+
+	internal->sem = rt_sem_create(name, 0, RT_IPC_FLAG_FIFO);
+	if (internal->sem == NULL) {
+		rt_mutex_delete(internal->mutex);
+		rt_free(internal);
+		return OSAL_ENOMEM;
+	}
+
+	internal->all_done = RT_FALSE;
+	internal->waiters = 0;
+	com->completion = internal;
 	return OSAL_SUCCESS;
 }
-// EXPORT_SYMBOL(osal_completion_init);
 
 void osal_completion_reinit(osal_completion *com)
 {
+	osal_rtt_completion *internal;
+
 	if (com == NULL || com->completion == NULL) {
-		osal_log("Invalid parameter\n");
+		osal_log("parameter invalid\n");
 		return;
 	}
 
-	rt_event_delete(com->completion);
-
-	char event_name[RT_NAME_MAX];
-	snprintf(event_name, sizeof(event_name), "completion_event_%d", event_counter++);
-
-	com->completion = rt_event_create(event_name, RT_IPC_FLAG_FIFO);
-	if (com->completion == NULL) {
-		osal_log("Failed to create event\n");
+	internal = com->completion;
+	rt_mutex_take(internal->mutex, RT_WAITING_FOREVER);
+	internal->all_done = RT_FALSE;
+	while (rt_sem_trytake(internal->sem) == RT_EOK) {
 	}
+	rt_mutex_release(internal->mutex);
 }
-// EXPORT_SYMBOL(osal_completion_reinit);
 
 void osal_complete(osal_completion *com)
 {
+	osal_rtt_completion *internal;
+
 	if (com == NULL || com->completion == NULL) {
-		osal_log("Invalid parameter\n");
+		osal_log("parameter invalid\n");
 		return;
 	}
 
-	rt_event_send((rt_event_t)com->completion, 0x01);
+	internal = com->completion;
+	rt_sem_release(internal->sem);
 }
-// EXPORT_SYMBOL(osal_complete);
-
-void osal_wait_for_completion(osal_completion *com)
-{
-	if (com == NULL || com->completion == NULL) {
-		osal_log("Invalid parameter\n");
-		return;
-	}
-
-	uint32_t recved;
-	rt_event_recv((rt_event_t)com->completion, 0x01, RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR, RT_WAITING_FOREVER, &recved);
-}
-// EXPORT_SYMBOL(osal_wait_for_completion);
-
-/*
- * Return: 0 if timed out, and positive (at least 1, or number of jiffies left
- * till timeout) if completed.
- */
-unsigned long osal_wait_for_completion_timeout(osal_completion *com, unsigned long timeout)
-{
-	if (com == NULL || com->completion == NULL) {
-		osal_log("parameter invalid!\n");
-		return OSAL_FAILURE;
-	}
-	rt_uint32_t recved;
-	rt_tick_t ticks = rt_tick_from_millisecond(timeout);
-	rt_err_t result = rt_event_recv((rt_event_t)com->completion, 0x01,
-						RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR, ticks, &recved);
-	if (result != RT_EOK) {
-		osal_log("wait completion fail with error: %ld\n", result);
-		return OSAL_FAILURE;
-	}
-	return OSAL_SUCCESS;
-}
-// EXPORT_SYMBOL(osal_wait_for_completion_timeout);
 
 void osal_complete_all(osal_completion *com)
 {
+	osal_rtt_completion *internal;
+	rt_uint32_t waiters;
+
 	if (com == NULL || com->completion == NULL) {
-		osal_log("parameter invalid!\n");
+		osal_log("parameter invalid\n");
 		return;
 	}
-	rt_event_send((rt_event_t)com->completion, 0xffffffff);
+
+	internal = com->completion;
+	rt_mutex_take(internal->mutex, RT_WAITING_FOREVER);
+	waiters = internal->waiters;
+	internal->all_done = RT_TRUE;
+	rt_mutex_release(internal->mutex);
+
+	while (waiters-- > 0) {
+		rt_sem_release(internal->sem);
+	}
 }
-// EXPORT_SYMBOL(osal_complete_all);
+
+void osal_wait_for_completion(osal_completion *com)
+{
+	osal_rtt_completion *internal;
+	rt_bool_t wait = RT_FALSE;
+
+	if (com == NULL || com->completion == NULL) {
+		osal_log("parameter invalid\n");
+		return;
+	}
+
+	internal = com->completion;
+	rt_mutex_take(internal->mutex, RT_WAITING_FOREVER);
+	if (!internal->all_done) {
+		internal->waiters++;
+		wait = RT_TRUE;
+	}
+	rt_mutex_release(internal->mutex);
+
+	if (wait) {
+		(void)rt_sem_take(internal->sem, RT_WAITING_FOREVER);
+		rt_mutex_take(internal->mutex, RT_WAITING_FOREVER);
+		internal->waiters--;
+		rt_mutex_release(internal->mutex);
+	}
+}
+
+unsigned long osal_wait_for_completion_timeout(osal_completion *com,
+					       unsigned long timeout)
+{
+	osal_rtt_completion *internal;
+	uint64_t deadline;
+	rt_int32_t wait_time;
+	rt_err_t ret = RT_EOK;
+	rt_bool_t wait = RT_FALSE;
+	unsigned long remaining;
+
+	if (com == NULL || com->completion == NULL) {
+		osal_log("parameter invalid\n");
+		return 0;
+	}
+
+	internal = com->completion;
+	if (timeout == OSAL_TIMEOUT_INFINITE) {
+		wait_time = RT_WAITING_FOREVER;
+	} else {
+		deadline = (uint64_t)rt_tick_get() + timeout;
+	}
+
+	rt_mutex_take(internal->mutex, RT_WAITING_FOREVER);
+	if (!internal->all_done) {
+		internal->waiters++;
+		wait = RT_TRUE;
+	}
+	rt_mutex_release(internal->mutex);
+
+	if (wait) {
+		ret = timeout == OSAL_TIMEOUT_INFINITE ?
+			rt_sem_take(internal->sem, wait_time) :
+			osal_rtt_sem_take_until(internal->sem, deadline);
+		rt_mutex_take(internal->mutex, RT_WAITING_FOREVER);
+		internal->waiters--;
+		rt_mutex_release(internal->mutex);
+	}
+
+	if (ret != RT_EOK) {
+		return 0;
+	}
+	if (timeout == OSAL_TIMEOUT_INFINITE) {
+		return OSAL_TIMEOUT_INFINITE;
+	}
+
+	remaining = deadline - (uint64_t)rt_tick_get();
+	return remaining ? remaining : OSAL_WAIT_COMPLETE_MIN_REMAINING;
+}
 
 void osal_complete_destory(osal_completion *com)
 {
+	osal_rtt_completion *internal;
+
 	if (com == NULL || com->completion == NULL) {
-		osal_log("parameter invalid!\n");
+		osal_log("parameter invalid\n");
 		return;
 	}
-	rt_event_delete((rt_event_t)com->completion);
+
+	internal = com->completion;
+	rt_sem_delete(internal->sem);
+	rt_mutex_delete(internal->mutex);
+	rt_free(internal);
 	com->completion = NULL;
 }
-// EXPORT_SYMBOL(osal_complete_destory);

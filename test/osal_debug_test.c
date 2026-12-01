@@ -21,4 +21,4 @@ void osal_debug_test(void)
 	test_osal_printf();
 	test_osal_dump_stack();
 }
-OSAL_CMD_EXPORT(osal_debug_test, Test debug operations);
+OSAL_CMD_EXPORT(osal_debug_test, "Test debug operations");

@@ -59,7 +59,12 @@ unsigned long osal_wait_for_completion_timeout(osal_completion *com, unsigned lo
         osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
         return OSAL_FAILURE;
     }
-    return wait_for_completion_timeout(com->completion, timeout) ? OSAL_SUCCESS : OSAL_FAILURE;
+    if (timeout == OSAL_TIMEOUT_INFINITE) {
+        wait_for_completion(com->completion);
+        return OSAL_TIMEOUT_INFINITE;
+    }
+
+    return wait_for_completion_timeout(com->completion, timeout);
 }
 EXPORT_SYMBOL(osal_wait_for_completion_timeout);
 

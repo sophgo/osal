@@ -156,3 +156,11 @@ void osal_memcpy(void *dst, const void *src, int n)
 	memcpy(dst, src, n);
 }
 
+int osal_access_ok(int type, const void *addr, unsigned long size)
+{
+    (void)type;
+    (void)addr;
+    (void)size;
+
+    return OSAL_ENOSYS;
+}

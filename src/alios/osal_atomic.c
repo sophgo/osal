@@ -65,6 +65,16 @@ int osal_atomic_add_return(osal_atomic *atomic, unsigned int count)
     return value;
 }
 
+void osal_atomic_sub(osal_atomic *atomic, unsigned int count)
+{
+    if (atomic == NULL) {
+        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
+        return;
+    }
+
+    rhino_atomic_sub((atomic_t *)&atomic->counter, count);
+}
+
 int osal_atomic_dec_return(osal_atomic *atomic)
 {
     atomic_val_t value;

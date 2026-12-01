@@ -106,3 +106,21 @@ int osal_klib_unlink(const char *path)
 
     return aos_unlink(path);
 }
+
+int osal_klib_ftruncate(void *filp, unsigned long len)
+{
+    int *fd = (int *)filp;
+    int result;
+
+    if (fd == NULL) {
+        osal_log("filp is null\n");
+        return OSAL_FAILURE;
+    }
+    if ((unsigned long long)len >
+        (unsigned long long)(off_t)-1 / 2ULL) {
+        return OSAL_EOVERFLOW;
+    }
+
+    result = aos_ftruncate(*fd, (off_t)len);
+    return result < 0 ? OSAL_FAILURE : OSAL_SUCCESS;
+}

@@ -167,4 +167,4 @@ void osal_task_test(void)
 
 	osal_test_log("osal_kthread test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_task_test, Test task operations);
+OSAL_CMD_EXPORT(osal_task_test, "Test task operations");

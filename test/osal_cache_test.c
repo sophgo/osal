@@ -37,4 +37,4 @@ void osal_cache_test(void)
     test_osal_dcache_region_wb();
     test_osal_dcache_region_inv();
 }
-OSAL_CMD_EXPORT(osal_cache_test, Test cache operations);
+OSAL_CMD_EXPORT(osal_cache_test, "Test cache operations");

@@ -87,7 +87,7 @@ int osal_sem_down(osal_semaphore *sem);
  * Do not recommend to use this API in software timer callback.
  *
  * @param sem [in] The semaphore to be acquired.
- * @param timeout [in] How long to wait before failing. (unit: ms)
+ * @param timeout [in] How long to wait before failing. (unit: OSAL jiffies)
  *
  * @return OSAL_SUCCESS/OSAL_FAILURE
  *

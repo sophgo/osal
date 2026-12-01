@@ -99,4 +99,4 @@ void osal_proc_test(void)
 
 	osal_test_log("osal_proc test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_proc_test, Test proc operations);
+OSAL_CMD_EXPORT(osal_proc_test, "Test proc operations");

@@ -28,6 +28,18 @@ int osal_sem_init(osal_semaphore *sem, int val)
 }
 EXPORT_SYMBOL(osal_sem_init);
 
+int osal_sem_binary_sem_init(osal_semaphore *sem, int val)
+{
+    if (sem == NULL || sem->sem != NULL || val < 0 || val > 1) {
+        osal_log("binary sem val=%d parameter invalid! caller: %p\n",
+                 val, __builtin_return_address(0));
+        return OSAL_FAILURE;
+    }
+
+    return osal_sem_init(sem, val);
+}
+EXPORT_SYMBOL(osal_sem_binary_sem_init);
+
 int osal_sem_down(osal_semaphore *sem)
 {
     struct semaphore *p = NULL;
@@ -81,14 +93,14 @@ EXPORT_SYMBOL(osal_sem_trydown);
 
 int osal_sem_down_timeout(osal_semaphore *sem, unsigned int timeout)
 {
-	struct semaphore *p = NULL;
+    struct semaphore *p = NULL;
 
     if (sem == NULL || sem->sem == NULL) {
         osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
+        return OSAL_EINVAL;
     }
-	p = (struct semaphore *)(sem->sem);
-	return down_timeout(p, timeout);
+    p = (struct semaphore *)(sem->sem);
+    return down_timeout(p, timeout);
 }
 EXPORT_SYMBOL(osal_sem_down_timeout);
 

@@ -79,3 +79,15 @@ void osal_printk_auto(const char *fmt, ...)
     va_end(args);
 }
 
+void osal_panic(const char *fmt, const char *fun, int line, const char *cond)
+{
+    if (fmt != NULL) {
+        printf(fmt, fun, line, cond);
+    } else {
+        printf("OSAL panic in %s:%d condition=%s\n", fun, line, cond);
+    }
+
+    for (;;) {
+        __asm__ volatile("nop");
+    }
+}

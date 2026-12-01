@@ -1,4 +1,5 @@
 #include <asm/io.h>
+#include <linux/pfn.h>
 #include <linux/io.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -149,8 +150,8 @@ EXPORT_SYMBOL(osal_copy_to_user);
 
 int osal_access_ok(int type, const void *addr, unsigned long size)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-    return access_ok(addr, size);
+#if defined(CONFIG_X86) || LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	return access_ok(addr, size);
 #else
     return access_ok(type, addr, size);
 #endif
@@ -190,7 +191,7 @@ static void *osal_blockmem_vmap_proc(bool is_cache, unsigned long phys_addr, uns
     }
 
     for (i = 0; i < page_count; i++) {
-        pages[i] = phys_to_page(phys_addr + i * PAGE_SIZE);
+	pages[i] = pfn_to_page((phys_addr + i * PAGE_SIZE) >> PAGE_SHIFT);
     }
 
     if (!is_cache) {
@@ -304,4 +305,3 @@ void osal_memcpy(void *dst, const void *src, int n)
 	memcpy(dst, src, n);
 }
 EXPORT_SYMBOL(osal_memcpy);
-

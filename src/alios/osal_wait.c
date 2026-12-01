@@ -1,287 +1,221 @@
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <aos/kernel.h>
-#include <aos/debug.h>
 #include "osal.h"
 #include "osal_inner.h"
 
-typedef struct osal_aos_wait {
-    aos_mutex_t mutex;
-    aos_event_t wait;
+typedef struct {
+	aos_mutex_t mutex;
+	aos_sem_t wake_sem;
+	unsigned int waiters;
 } osal_aos_wait;
 
-#define RHINO_BLK_TIMEOUT -110
+static int wait_condition(osal_wait_condition_func func, const void *param)
+{
+	return func == NULL || func(param);
+}
+
+static uint64_t osal_aos_ms_to_ticks_ceil(uint64_t ms)
+{
+	const uint64_t hz = (uint64_t)aos_get_hz();
+
+	return (ms * hz + 999ULL) / 1000ULL;
+}
+
+static uint64_t osal_aos_ticks_to_ms_ceil(uint64_t ticks)
+{
+	const uint64_t hz = (uint64_t)aos_get_hz();
+
+	return (ticks * 1000ULL + hz - 1ULL) / hz;
+}
+
+static int osal_aos_sem_wait_ticks(aos_sem_t *sem, uint64_t timeout)
+{
+	const uint64_t max_wait_ms = AOS_WAIT_FOREVER - 1ULL;
+	uint64_t deadline = (uint64_t)aos_sys_tick_get() + timeout;
+	int ret;
+
+	for (;;) {
+		uint64_t remaining_ticks = deadline - (uint64_t)aos_sys_tick_get();
+		uint64_t wait_ms;
+
+		if (remaining_ticks == 0) {
+			return OSAL_ETIMEDOUT;
+		}
+
+		wait_ms = osal_aos_ticks_to_ms_ceil(remaining_ticks);
+		if (wait_ms > max_wait_ms) {
+			wait_ms = max_wait_ms;
+		}
+
+		ret = aos_sem_wait(sem, (unsigned int)wait_ms);
+		if (ret == 0 || ret != -ETIMEDOUT) {
+			return ret;
+		}
+	}
+}
+
+static int wait_remaining_ticks(uint64_t deadline)
+{
+	uint64_t ticks = deadline - (uint64_t)aos_sys_tick_get();
+
+	if (ticks == 0) {
+		return OSAL_WAIT_COMPLETE_MIN_REMAINING;
+	}
+
+	return ticks > INT_MAX ? INT_MAX : (int)ticks;
+}
 
 int osal_wait_init(osal_wait *wait)
 {
-    if (wait == NULL || wait->wait != NULL) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
+	osal_aos_wait *internal;
 
-    osal_aos_wait * aos_wait = NULL;
+	if (wait == NULL || wait->wait != NULL) {
+		osal_log("parameter invalid\n");
+		return OSAL_EINVAL;
+	}
 
-    aos_wait = (osal_aos_wait *)malloc(sizeof(osal_aos_wait));
+	internal = malloc(sizeof(*internal));
+	if (internal == NULL) {
+		return OSAL_ENOMEM;
+	}
 
-    if (aos_mutex_new(&aos_wait->mutex) != 0) {
-        printf("Failed to create mutex for waitqueue.\n");
-        return OSAL_FAILURE;
-    }
+	if (aos_mutex_new(&internal->mutex) != 0) {
+		free(internal);
+		return OSAL_ENOMEM;
+	}
+	if (aos_sem_new(&internal->wake_sem, 0) != 0) {
+		aos_mutex_free(&internal->mutex);
+		free(internal);
+		return OSAL_ENOMEM;
+	}
+	internal->waiters = 0;
+	wait->wait = internal;
 
-    if (aos_event_new(&aos_wait->wait, 0) != 0) {
-        printf("Failed to create event.\n");
-        aos_mutex_free(&aos_wait->mutex);
-        return OSAL_FAILURE;
-    }
-
-    wait->wait = aos_wait;
-
-    return OSAL_SUCCESS;
+	return OSAL_SUCCESS;
 }
 
-int osal_wait_interruptible(osal_wait *wait, osal_wait_condition_func func, const void *param)
+static int osal_wait_common(osal_wait *wait, osal_wait_condition_func func,
+			    const void *param, unsigned long ms)
 {
-    int ret = OSAL_FAILURE;
-    osal_aos_wait * aos_wait = NULL;
-    unsigned int actl_flags;
+	osal_aos_wait *internal;
+	uint64_t deadline;
+	int ret;
 
-    if (wait == NULL || wait->wait == NULL) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
+	if (wait == NULL || wait->wait == NULL) {
+		osal_log("parameter invalid\n");
+		return OSAL_EINVAL;
+	}
 
-    if (func == NULL) {
-        return OSAL_SUCCESS;
-    }
+	internal = wait->wait;
+	if (ms != OSAL_TIMEOUT_INFINITE) {
+		deadline = (uint64_t)aos_sys_tick_get() +
+			   osal_aos_ms_to_ticks_ceil(ms);
+	}
 
-    aos_wait = (osal_aos_wait *)(wait->wait);
+	for (;;) {
+		if (aos_mutex_lock(&internal->mutex, AOS_WAIT_FOREVER) != 0) {
+			return OSAL_FAILURE;
+		}
+		if (wait_condition(func, param)) {
+			aos_mutex_unlock(&internal->mutex);
+			return ms == OSAL_TIMEOUT_INFINITE ?
+				OSAL_SUCCESS : wait_remaining_ticks(deadline);
+		}
 
-    aos_mutex_lock(&aos_wait->mutex, AOS_WAIT_FOREVER);
-    if (func(param)) {
-        aos_mutex_unlock(&aos_wait->mutex);
-        return OSAL_SUCCESS;
-    }
+		if (ms != OSAL_TIMEOUT_INFINITE &&
+		    deadline <= (uint64_t)aos_sys_tick_get()) {
+			aos_mutex_unlock(&internal->mutex);
+			return 0;
+		}
 
-    aos_mutex_unlock(&aos_wait->mutex);
+		internal->waiters++;
+		aos_mutex_unlock(&internal->mutex);
 
-    while(1) {
-        ret = aos_event_get(&aos_wait->wait, 0x1, AOS_EVENT_OR_CLEAR, &actl_flags, AOS_WAIT_FOREVER);
-        if (ret == 0) {
-            aos_mutex_lock(&aos_wait->mutex, AOS_WAIT_FOREVER);
-            if (func(param)) {
-                aos_mutex_unlock(&aos_wait->mutex);
-                return OSAL_SUCCESS;
-            }
-            aos_mutex_unlock(&aos_wait->mutex);
-        } else {
-            return OSAL_FAILURE;
-        }
-    }
+		ret = ms == OSAL_TIMEOUT_INFINITE ?
+			aos_sem_wait(&internal->wake_sem, AOS_WAIT_FOREVER) :
+			osal_aos_sem_wait_ticks(&internal->wake_sem,
+						deadline - aos_sys_tick_get());
 
-    return OSAL_SUCCESS;
+		aos_mutex_lock(&internal->mutex, AOS_WAIT_FOREVER);
+		internal->waiters--;
+		aos_mutex_unlock(&internal->mutex);
+
+		if (ret != 0) {
+			return 0;
+		}
+	}
 }
 
-int osal_wait_uninterruptible(osal_wait *wait, osal_wait_condition_func func, const void *param)
+int osal_wait_interruptible(osal_wait *wait, osal_wait_condition_func func,
+			    const void *param)
 {
-    int ret = OSAL_FAILURE;
-    osal_aos_wait * aos_wait = NULL;
-    unsigned int actl_flags;
-
-    if (wait == NULL || wait->wait == NULL) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return OSAL_FAILURE;
-    }
-
-    if (func == NULL) {
-        return OSAL_SUCCESS;
-    }
-
-    aos_wait = (osal_aos_wait *)(wait->wait);
-
-    aos_mutex_lock(&aos_wait->mutex, AOS_WAIT_FOREVER);
-    if (func(param)) {
-        aos_mutex_unlock(&aos_wait->mutex);
-        return OSAL_SUCCESS;
-    }
-
-    aos_mutex_unlock(&aos_wait->mutex);
-
-    while(1) {
-        ret = aos_event_get(&aos_wait->wait, 0x1, AOS_EVENT_OR_CLEAR, &actl_flags, AOS_WAIT_FOREVER);
-        if (ret == 0) {
-            aos_mutex_lock(&aos_wait->mutex, AOS_WAIT_FOREVER);
-            if (func(param)) {
-                aos_mutex_unlock(&aos_wait->mutex);
-                return OSAL_SUCCESS;
-            }
-            aos_mutex_unlock(&aos_wait->mutex);
-        } else {
-            return OSAL_FAILURE;
-        }
-    }
-
-    return OSAL_SUCCESS;
+	return osal_wait_common(wait, func, param, OSAL_TIMEOUT_INFINITE);
 }
 
-int osal_wait_timeout_interruptible(osal_wait *wait, osal_wait_condition_func func, const void *param, unsigned long ms)
+int osal_wait_uninterruptible(osal_wait *wait, osal_wait_condition_func func,
+			      const void *param)
 {
-    osal_aos_wait *aos_wait = NULL;
-    int ret;
-    unsigned long start_ms;
-    unsigned long elapsed;
-    unsigned int actl_flags;
-
-    if (wait == NULL || wait->wait == NULL) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return -EINVAL;
-    }
-
-    aos_wait = (osal_aos_wait *)(wait->wait);
-    start_ms = aos_now_ms();
-
-    if (func == NULL) {
-        ret = aos_event_get(&aos_wait->wait, 0x1, AOS_EVENT_OR_CLEAR, &actl_flags, ms);
-        if (ret == 0) {
-            elapsed = aos_now_ms() - start_ms;
-            return (elapsed >= ms) ? 1 : (int)(ms - elapsed);
-        }
-        return 0;
-    }
-
-    aos_mutex_lock(&aos_wait->mutex, AOS_WAIT_FOREVER);
-    if (func(param)) {
-        aos_mutex_unlock(&aos_wait->mutex);
-        return ms ? (int)ms : 0;
-    }
-    aos_mutex_unlock(&aos_wait->mutex);
-
-    elapsed = aos_now_ms() - start_ms;
-    while(elapsed < ms) {
-        ret = aos_event_get(&aos_wait->wait, 0x1, AOS_EVENT_OR_CLEAR, &actl_flags, ms);
-        if (ret == 0) {
-            aos_mutex_lock(&aos_wait->mutex, AOS_WAIT_FOREVER);
-            if (func(param)) {
-                elapsed = aos_now_ms() - start_ms;
-                if (elapsed >= ms) {
-                    aos_mutex_unlock(&aos_wait->mutex);
-                    return 0;
-                } else {
-                    aos_mutex_unlock(&aos_wait->mutex);
-                    return (int)(ms - elapsed);
-                }
-            } else {
-                elapsed = aos_now_ms() - start_ms;
-            }
-            aos_mutex_unlock(&aos_wait->mutex);
-        } else {
-            return 0;
-        }
-    }
-
-    return 0;
+	return osal_wait_common(wait, func, param, OSAL_TIMEOUT_INFINITE);
 }
 
-int osal_wait_timeout_uninterruptible(osal_wait *wait, osal_wait_condition_func func,
-    const void *param, unsigned long ms)
+int osal_wait_timeout_interruptible(osal_wait *wait,
+				    osal_wait_condition_func func,
+				    const void *param, unsigned long ms)
 {
-    osal_aos_wait *aos_wait = NULL;
-    int ret;
-    unsigned long start_ms;
-    unsigned long elapsed;
-    unsigned long remaining;
-    unsigned int actl_flags;
+	return osal_wait_common(wait, func, param, ms);
+}
 
-    if (wait == NULL || wait->wait == NULL) {
-        osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-        return -EINVAL;
-    }
+int osal_wait_timeout_uninterruptible(osal_wait *wait,
+				      osal_wait_condition_func func,
+				      const void *param, unsigned long ms)
+{
+	return osal_wait_common(wait, func, param, ms);
+}
 
-    aos_wait = (osal_aos_wait *)(wait->wait);
-    start_ms = aos_now_ms();
+static void osal_wait_wakeup_common(osal_wait *wait)
+{
+	osal_aos_wait *internal;
+	unsigned int wakeups;
 
-    if (func == NULL) {
-        ret = aos_event_get(&aos_wait->wait, 0x1, AOS_EVENT_OR_CLEAR, &actl_flags, ms);
-        if (ret == 0) {
-            elapsed = aos_now_ms() - start_ms;
-            return (elapsed >= ms) ? 1 : (int)(ms - elapsed);
-        }
-        return 0;
-    }
+	if (wait == NULL || wait->wait == NULL) {
+		osal_log("wait is NULL\n");
+		return;
+	}
 
-    aos_mutex_lock(&aos_wait->mutex, AOS_WAIT_FOREVER);
-    if (func(param)) {
-        aos_mutex_unlock(&aos_wait->mutex);
-        return ms ? (int)ms : 0;
-    }
-    aos_mutex_unlock(&aos_wait->mutex);
+	internal = wait->wait;
+	aos_mutex_lock(&internal->mutex, AOS_WAIT_FOREVER);
+	wakeups = internal->waiters ? internal->waiters : 1;
+	aos_mutex_unlock(&internal->mutex);
 
-    elapsed = aos_now_ms() - start_ms;
-    while(elapsed < ms) {
-        remaining = ms - elapsed;
-        ret = aos_event_get(&aos_wait->wait, 0x1, AOS_EVENT_OR_CLEAR,
-                            &actl_flags, remaining);
-        if (ret == 0) {
-            aos_mutex_lock(&aos_wait->mutex, AOS_WAIT_FOREVER);
-            if (func(param)) {
-                elapsed = aos_now_ms() - start_ms;
-                if (elapsed >= ms) {
-                    aos_mutex_unlock(&aos_wait->mutex);
-                    return 0;
-                } else {
-                    aos_mutex_unlock(&aos_wait->mutex);
-                    return (int)(ms - elapsed);
-                }
-            } else {
-                elapsed = aos_now_ms() - start_ms;
-            }
-            aos_mutex_unlock(&aos_wait->mutex);
-        } else {
-            return 0;
-        }
-    }
-
-    return 0;
+	while (wakeups-- > 0) {
+		aos_sem_signal(&internal->wake_sem);
+	}
 }
 
 void osal_wait_wakeup(osal_wait *wait)
 {
-    osal_aos_wait * aos_wait = NULL;
-
-    if (wait == NULL || wait->wait == NULL) {
-        osal_log("wait is NULL! caller: %p\n", __builtin_return_address(0));
-        return;
-    }
-
-    aos_wait = (osal_aos_wait *)(wait->wait);
-
-    aos_event_set(&aos_wait->wait, 0x1, AOS_EVENT_OR);
+	osal_wait_wakeup_common(wait);
 }
 
 void osal_wait_wakeup_interruptible(osal_wait *wait)
 {
-    osal_aos_wait * aos_wait = NULL;
-
-    if (wait == NULL || wait->wait == NULL) {
-        osal_log("wait is NULL! caller: %p\n", __builtin_return_address(0));
-        return;
-    }
-
-    aos_wait = (osal_aos_wait *)(wait->wait);
-
-    aos_event_set(&aos_wait->wait, 0x1, AOS_EVENT_OR);
+	osal_wait_wakeup_common(wait);
 }
 
 void osal_wait_destroy(osal_wait *wait)
 {
-    osal_aos_wait * aos_wait = NULL;
+	osal_aos_wait *internal;
 
-    if (wait == NULL || wait->wait == NULL) {
-        osal_log("wait is NULL! caller: %p\n", __builtin_return_address(0));
-        return;
-    }
+	if (wait == NULL || wait->wait == NULL) {
+		osal_log("wait is NULL\n");
+		return;
+	}
 
-    aos_wait = (osal_aos_wait *)(wait->wait);
-
-    aos_event_free(&aos_wait->wait);
-    aos_mutex_free(&aos_wait->mutex);
-    free(aos_wait);
-    wait->wait = NULL;
+	internal = wait->wait;
+	aos_sem_free(&internal->wake_sem);
+	aos_mutex_free(&internal->mutex);
+	free(internal);
+	wait->wait = NULL;
 }

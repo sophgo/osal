@@ -1,161 +1,175 @@
 #include <osal_test.h>
 
-#define THREAD_COUNT 4
-#define STACK_SIZE   4096
+#define STACK_SIZE 4096
 
 typedef struct {
-	osal_completion com;
-	int count;
-} com_data;
+    osal_completion completion;
+    volatile int started;
+    volatile int done;
+} wait_data;
 
-// define global exit flag to control the infinite loop trigger thread exit
-static volatile int trigger_exit = 0;
-
-int trigger_thread_entry(void* data)
+static int blocked_wait_entry(void *arg)
 {
-	osal_completion* completion = (osal_completion*)data;
-	while (!trigger_exit) {
-		msleep(10);
-		osal_complete(completion);
-	}
-	return 0;
-}
+    wait_data *data = arg;
 
-int test_osal_wait_for_completion(void* data)
-{
-	osal_completion* completion = &((com_data*)data)->com;
-	((com_data*)data)->count += 1;
-	osal_test_log("call test_osal_wait_for_completion\n");
-	osal_complete(completion);
-	return 0;
+    data->started = 1;
+    osal_wait_for_completion(&data->completion);
+    data->done = 1;
+    return 0;
 }
 
 void osal_completion_test(void)
 {
-	osal_completion com;
-	int result;
-	unsigned long timeout_result;
-	int total_tests = 7;  // total test nums
-	int failed_index = 0;
-	const char *failed_tests[8] = {0};  // reserve one extra space for safety
-	osal_task* trigger_thread = NULL;
-	com_data data		= {.count = 0};
+    osal_completion completion;
+    wait_data wait_test;
+    osal_task *task;
+    const char *failed_tests[8] = {0};
+    int failed_index = 0;
+    int retry;
 
-	com.completion = NULL;
-	osal_test_log("Testing osal_completion interfaces...\n");
+    completion.completion = NULL;
+    osal_test_log("Testing osal_completion interfaces...\n");
 
-	// test osal_completion_init
-	osal_test_log("Testing osal_completion_init...\n");
-	result = osal_completion_init(&com);
-	if (result != 0)
-		failed_tests[failed_index++] = "osal_completion_init";
+    if (osal_completion_init(&completion) != OSAL_SUCCESS) {
+        failed_tests[failed_index++] = "osal_completion_init";
+    }
 
-	// test osal_completion_reinit
-	osal_test_log("Testing osal_completion_reinit...\n");
-	osal_completion_reinit(&com);
+    if (osal_wait_for_completion_timeout(
+            &completion, osal_msecs_to_jiffies(20)) != 0) {
+        failed_tests[failed_index++] = "empty completion timeout";
+    }
 
-	// test osal_complete
-	osal_test_log("Testing osal_complete...\n");
-	osal_complete(&com);
+    osal_complete(&completion);
+    if (osal_wait_for_completion_timeout(
+            &completion, osal_msecs_to_jiffies(100)) == 0) {
+        failed_tests[failed_index++] = "completed completion timeout";
+    }
 
-	// test osal_wait_for_completion
-	osal_test_log("Testing osal_wait_for_completion...\n");
-	result = osal_completion_init(&data.com);
-	if (result != 0)
-		failed_tests[failed_index++] = "osal_completion_init (second)";
+    osal_complete_all(&completion);
+    if (osal_wait_for_completion_timeout(
+            &completion, osal_msecs_to_jiffies(100)) == 0) {
+        failed_tests[failed_index++] = "complete_all durability";
+    }
+    if (osal_wait_for_completion_timeout(
+            &completion, osal_msecs_to_jiffies(100)) == 0) {
+        failed_tests[failed_index++] = "complete_all second waiter";
+    }
 
-	trigger_thread = osal_kthread_create(test_osal_wait_for_completion, &data,
-		"test_osal_wait_for_completion", STACK_SIZE);
-	osal_wait_for_completion(&data.com);
-	osal_complete_destory(&data.com);
-	if (data.count != 1) {
-		failed_tests[failed_index++] = "osal_wait_for_completion";
-	}
+    osal_completion_reinit(&completion);
+    if (osal_wait_for_completion_timeout(
+            &completion, osal_msecs_to_jiffies(20)) != 0) {
+        failed_tests[failed_index++] = "reinit after complete_all";
+    }
 
-	// test osal_wait_for_completion_timeout
-	osal_test_log("Testing osal_wait_for_completion_timeout...\n");
+    osal_complete(&completion);
+    osal_completion_reinit(&completion);
+    if (osal_wait_for_completion_timeout(
+            &completion, osal_msecs_to_jiffies(20)) != 0) {
+        failed_tests[failed_index++] = "reinit after complete";
+    }
 
-	// reset exit flag, ensure it's 0 before creating trigger thread
-	trigger_exit = 0;
-	trigger_thread = osal_kthread_create(trigger_thread_entry, &com, "trigger_thread", STACK_SIZE);
+    wait_test.started = 0;
+    wait_test.done = 0;
+    wait_test.completion.completion = NULL;
+    if (osal_completion_init(&wait_test.completion) != OSAL_SUCCESS) {
+        failed_tests[failed_index++] = "blocked wait completion_init";
+    } else {
+        task = osal_kthread_create(blocked_wait_entry, &wait_test,
+                                   "osal_completion_wait", STACK_SIZE);
+        if (task == NULL) {
+            failed_tests[failed_index++] = "blocked wait thread";
+        } else {
+            for (retry = 0; retry < 100 && !wait_test.started; retry++) {
+                msleep(1);
+            }
+            if (!wait_test.started) {
+                failed_tests[failed_index++] = "blocked wait start";
+            }
 
-	timeout_result = osal_wait_for_completion_timeout(&com, 50);
-	if (timeout_result != 0)
-		failed_tests[failed_index++] = "osal_wait_for_completion_timeout";
+            osal_complete(&wait_test.completion);
+            for (retry = 0; retry < 100 && !wait_test.done; retry++) {
+                msleep(1);
+            }
+            if (!wait_test.done) {
+                failed_tests[failed_index++] = "blocked wait wakeup";
+            }
+            osal_kthread_destroy(task, 0);
+        }
+        osal_complete_destory(&wait_test.completion);
+    }
 
-	// notify thread to exit and wait for thread termination before destroying completion object
-	trigger_exit = 1;
-	osal_kthread_destroy(trigger_thread, 0);
+    osal_complete_destory(&completion);
 
-	// test osal_complete_all
-	osal_test_log("Testing osal_complete_all...\n");
-	osal_completion_reinit(&com);
-	osal_complete_all(&com);
-
-	// test osal_complete_destory
-	osal_test_log("Testing osal_complete_destory...\n");
-	osal_complete_destory(&com);
-	osal_kthread_destroy(trigger_thread, 0);
-
-	// output final test results
-	if (failed_index == 0) {
-		osal_test_log("[success] All completion tests passed (init, reinit, complete, wait_for_completion, wait_for_completion_timeout, complete_all, complete_destory)\n");
-	} else {
-		osal_test_log("[failed] %d/%d tests failed:\n", failed_index, total_tests);
-		for (int i = 0; i < failed_index; i++) {
-			osal_test_log("  - %s\n", failed_tests[i]);
-		}
-	}
+    if (failed_index == 0) {
+        osal_test_log("[success] All completion tests passed\n");
+    } else {
+        osal_test_log("[failed] %d completion tests failed:\n", failed_index);
+        for (retry = 0; retry < failed_index; retry++) {
+            osal_test_log("  - %s\n", failed_tests[retry]);
+        }
+    }
 }
-OSAL_CMD_EXPORT(osal_completion_test, Test completion operations);
+OSAL_CMD_EXPORT(osal_completion_test, "Test completion operations");
 
-int test_multi_completion(void* arg)
+#define THREAD_COUNT 4
+
+static int multi_completion_entry(void *arg)
 {
-	osal_completion* completion = (osal_completion*)arg;
-	msleep(10);
-	osal_complete(completion);
-	return 0;
+    osal_completion *completion = arg;
+
+    msleep(10);
+    osal_complete(completion);
+    return 0;
 }
 
 void osal_completion_multi_test(void)
 {
-	osal_task* task[THREAD_COUNT];
-	osal_completion com[THREAD_COUNT];
-	int result;
-	int i;
-	int failed_index = 0;
-	const char *failed_tests[THREAD_COUNT * 2] = {0};  // reserve space for initialization and creation of each thread
-	char thread_name[100];
+    osal_completion completions[THREAD_COUNT];
+    osal_task *tasks[THREAD_COUNT];
+    char name[32];
+    int failed_index = 0;
+    int created = 0;
+    int i;
 
-	for (i = 0; i < THREAD_COUNT; i++) {
-		com[i].completion = NULL;
-		result = osal_completion_init(&com[i]);
+    for (i = 0; i < THREAD_COUNT; i++) {
+        completions[i].completion = NULL;
+    }
 
-		if (result != 0) {
-			failed_tests[failed_index++] = "completion initialization";
-			return;
-		}
-		snprintf(thread_name, sizeof(thread_name), "test_multi_completion:%d\n", i);
-		task[i] = osal_kthread_create(test_multi_completion, &com[i], thread_name, STACK_SIZE);
-		if (task[i] == NULL) {
-			failed_tests[failed_index++] = "thread creation";
-			return;
-		}
-	}
+    for (i = 0; i < THREAD_COUNT; i++) {
+        if (osal_completion_init(&completions[i]) != OSAL_SUCCESS) {
+            failed_index++;
+            break;
+        }
 
-	for (i = 0; i < THREAD_COUNT; i++) {
-		osal_wait_for_completion(&com[i]);
-		osal_complete_destory(&com[i]);
-	}
+        (void)snprintf(name, sizeof(name), "osal_cmpl_%d", i);
+        tasks[i] = osal_kthread_create(multi_completion_entry,
+                                       &completions[i], name, STACK_SIZE);
+        if (tasks[i] == NULL) {
+            failed_index++;
+            break;
+        }
+        created++;
+    }
 
-	// output final test results
-	if (failed_index == 0) {
-		osal_test_log("[success] All multi-completion tests(init, create, wait_for_completion, complete_destory) passed \n");
-	} else {
-		osal_test_log("[failed] %d tests failed in multi-completion test:\n", failed_index);
-		for (int i = 0; i < failed_index; i++) {
-			osal_test_log("  - %s\n", failed_tests[i]);
-		}
-	}
+    if (failed_index == 0) {
+        for (i = 0; i < THREAD_COUNT; i++) {
+            osal_wait_for_completion(&completions[i]);
+        }
+    }
+
+    for (i = 0; i < THREAD_COUNT; i++) {
+        if (completions[i].completion != NULL) {
+            osal_complete_destory(&completions[i]);
+        }
+    }
+    for (i = 0; i < created; i++) {
+        osal_kthread_destroy(tasks[i], 0);
+    }
+
+    if (failed_index == 0) {
+        osal_test_log("[success] All multi-completion tests passed\n");
+    } else {
+        osal_test_log("[failed] Multi-completion test failed\n");
+    }
 }
-OSAL_CMD_EXPORT(osal_completion_multi_test, Test completion operations);
+OSAL_CMD_EXPORT(osal_completion_multi_test, "Test multi completion operations");

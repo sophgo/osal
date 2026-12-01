@@ -81,4 +81,4 @@ void osal_math_test(void)
 
 	osal_test_log("osal_div_* and osal_get_random_int test completed.\n");
 }
-OSAL_CMD_EXPORT(osal_math_test, Test math operations);
+OSAL_CMD_EXPORT(osal_math_test, "Test math operations");
