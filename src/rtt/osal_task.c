@@ -3,8 +3,6 @@
 #include "osal.h"
 #include "osal_inner.h"
 
-#define DEFAULT_TASK_STACK_SIZE 8192
-
 struct task_sync_sem {
 	rt_sem_t join_stop_sem;
 	rt_sem_t join_destroy_sem;
@@ -70,11 +68,6 @@ osal_task *osal_kthread_create(osal_kthread_handler handler, void *data, const c
 		return NULL;
 	}
 	rt_free((void *)const_buffer);
-
-	/* Linux-style callers may pass 0 to request a default stack; RT-Thread
-	 * cannot allocate a zero-sized stack, so fall back to a sane default. */
-	if (stack_size == 0)
-		stack_size = DEFAULT_TASK_STACK_SIZE;
 
 	thread = rt_thread_create(name, (void (*)(void *))handler, data, stack_size, RT_THREAD_PRIORITY_MAX / 2, 20);
 	if (thread == NULL) {

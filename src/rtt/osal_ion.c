@@ -1,19 +1,7 @@
 #include <rtthread.h>
 #include <rthw.h>
-#include <ion.h>
 #include "osal.h"
 #include "osal_inner.h"
-
-
-int osal_ion_init(void)
-{
-	return 0;
-}
-
-int osal_ion_deinit(void)
-{
-	return 0;
-}
 
 /* RT-Thread has no ION allocator. On this platform (no MMU, flat memory)
  * physical and virtual addresses are identical, so rt_malloc'ed memory
@@ -31,9 +19,9 @@ int osal_ion_alloc(unsigned long *p_paddr, void **pp_vaddr, unsigned char *buf_n
 		return OSAL_FAILURE;
 	}
 
-	p = rt_ion_alloc(buf_len);
+	p = rt_malloc(buf_len);
 	if (p == NULL) {
-		osal_log("rt_ion_malloc %u bytes failed!\n", buf_len);
+		osal_log("rt_malloc %u bytes failed!\n", buf_len);
 		return OSAL_FAILURE;
 	}
 
@@ -50,7 +38,7 @@ int osal_ion_free(unsigned long phy_addr)
 		return OSAL_FAILURE;
 	}
 
-	rt_ion_free((void *)phy_addr);
+	rt_free((void *)phy_addr);
 	return OSAL_SUCCESS;
 }
 // EXPORT_SYMBOL(osal_ion_free);

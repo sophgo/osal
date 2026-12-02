@@ -14,9 +14,7 @@ int osal_dev_register(osal_dev *dev)
 		return OSAL_FAILURE;
 	}
 
-	/* No native char-device framework on RT-Thread; registration is a
-	 * bookkeeping no-op, so report success to let module probe continue. */
-	return OSAL_SUCCESS;
+	return OSAL_ENOSYS;
 }
 // EXPORT_SYMBOL(osal_dev_register);
 

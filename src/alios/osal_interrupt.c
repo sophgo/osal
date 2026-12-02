@@ -342,7 +342,7 @@ int osal_tasklet_schedule(osal_tasklet *tasklet)
 
     ret = aos_work_sched(&internal->work);
     if (ret != 0 && ret != -EBUSY) {
-        //osal_log("osal_tasklet_schedule failed! caller: %p\n", __builtin_return_address(0));
+        osal_log("osal_tasklet_schedule failed! caller: %p\n", __builtin_return_address(0));
         return OSAL_FAILURE;
     }
 

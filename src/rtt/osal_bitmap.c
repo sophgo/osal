@@ -49,13 +49,12 @@ int  osal_bitmap_test_bit(int nr, unsigned long *addr)
 int  osal_bitmap_test_and_set_bit(int nr, unsigned long *addr)
 {
 	unsigned long mask = 1UL << (nr % (sizeof(unsigned long) * 8));
-	volatile rt_atomic_t *p =
-		(volatile rt_atomic_t *)(addr + (nr / (sizeof(unsigned long) * 8)));
-	rt_atomic_t old;
+	unsigned long *p = ((unsigned long *)addr) + (nr / (sizeof(unsigned long) * 8));
+	unsigned long old;
 
-	old = rt_atomic_exchange(p, (rt_atomic_t)(*p | mask));
+	old = rt_atomic_exchange(p, *p | mask);
 
-	return ((unsigned long)old & mask) != 0;
+	return (old & mask) != 0;
 }
 // EXPORT_SYMBOL(osal_bitmap_test_and_set_bit);
 

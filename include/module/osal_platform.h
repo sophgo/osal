@@ -227,35 +227,25 @@ void *osal_devm_ioremap(osal_platform_device *pdev, unsigned long phys_addr, uns
  */
 void *osal_devm_ioremap_resource_byname(osal_platform_device *pdev, const char *name);
 
-/**
- * @brief Define init/exit wrappers for an osal platform driver and register them.
- *
- * @param osal_drv The osal_platform_driver instance.
- * @param level    Load-order level: the lower the level, the earlier the driver
- *                 is loaded. On Linux/alios the level is ignored (load order is
- *                 handled by the native framework); on RTT it selects the
- *                 "ModuleDriverInit.<level>" sub-section used for ordering.
- *                 Must be a plain single-digit numeric literal (0-9).
- */
 #if defined(__KERNEL__)
-#define osal_module_platform_driver(osal_drv, level)                         \
+#define osal_module_platform_driver(osal_drv)                                \
     static int __init osal_drv##_init(void)                                  \
     {                                                                        \
         return osal_platform_driver_register(&(osal_drv));                   \
     }                                                                        \
-    osal_module_init(osal_drv##_init, level);                                \
+    osal_module_init(osal_drv##_init);                                       \
     static void __exit osal_drv##_exit(void)                                 \
     {                                                                        \
         osal_platform_driver_unregister(&(osal_drv));                        \
     }                                                                        \
     osal_module_exit(osal_drv##_exit);
 #else
-#define osal_module_platform_driver(osal_drv, level)                         \
+#define osal_module_platform_driver(osal_drv)                                \
     int osal_drv##_init(void)                                                \
     {                                                                        \
         return osal_platform_driver_register(&(osal_drv));                   \
     }                                                                        \
-    osal_module_init(osal_drv##_init, level);                                \
+    osal_module_init(osal_drv##_init);                                       \
     void osal_drv##_exit(void)                                               \
     {                                                                        \
         osal_platform_driver_unregister(&(osal_drv));                        \

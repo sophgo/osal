@@ -3,8 +3,6 @@
 #include "osal.h"
 #include "osal_inner.h"
 
-#define RTT_WQ_PRI 5
-
 typedef struct {
 	struct rt_workqueue *queue;
 	struct rt_work work;
@@ -46,8 +44,8 @@ int osal_workqueue_init(osal_workqueue *work, osal_workqueue_handler handler)
 	}
 	rt_memset(internal, 0, sizeof(*internal));
 
-	internal->queue = rt_workqueue_create("osal_wq", 2048,
-					      RTT_WQ_PRI);
+	internal->queue = rt_workqueue_create("osal_work", 2048,
+					      RT_THREAD_PRIORITY_MAX - 2);
 	internal->barrier_sem = rt_sem_create("osal_wq_bar", 0,
 					      RT_IPC_FLAG_FIFO);
 	internal->flush_mutex = rt_mutex_create("osal_wq_flush",

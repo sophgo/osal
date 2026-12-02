@@ -5,7 +5,6 @@
 #include "osal_inner.h"
 
 #define MAX_IRQ_NAME_LEN 32
-#define RTT_TASKLET_PRI 3
 
 typedef struct irq_info_ {
 	unsigned int irq;
@@ -53,9 +52,11 @@ int osal_irq_request(unsigned int irq, osal_irq_handler handler, osal_irq_handle
 
 	rt_hw_interrupt_mask(irq);
 
-	/* rt_hw_interrupt_install() returns the previous handler, not an error
-	 * code, so its return value must not be compared against RT_EOK. */
-	rt_hw_interrupt_install(irq, (rt_isr_handler_t)handler, dev, name);
+	if (rt_hw_interrupt_install(irq, (rt_isr_handler_t)handler, dev, name) != RT_EOK) {
+		osal_log("osal_irq_request: Failed to install interrupt handler\n");
+		rt_hw_interrupt_umask(irq);
+		return OSAL_FAILURE;
+	}
 
 	rt_hw_interrupt_umask(irq);
 
@@ -186,7 +187,7 @@ int osal_tasklet_init(osal_tasklet *tasklet)
 	rt_memset(internal, 0, sizeof(*internal));
 	internal->owner = tasklet;
 	internal->queue = rt_workqueue_create("osal_tasklet", 2048,
-						RTT_TASKLET_PRI);
+					      RT_THREAD_PRIORITY_MAX - 2);
 	if (internal->queue == NULL) {
 		rt_free(internal);
 		return OSAL_ENOMEM;

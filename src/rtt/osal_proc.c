@@ -1,253 +1,156 @@
 #include <rtthread.h>
-#include <finsh.h>
-#include <stdarg.h>
-
 #include "osal.h"
 #include "osal_inner.h"
 
-static osal_mutex g_mutex_proc;
-static struct osal_list_head g_list;
+typedef struct {
+	char *buffer;
+	size_t size;
+	size_t len;
+} proc_info;
 
+static struct osal_list_head proc_list_head;
+static struct rt_mutex proc_mutex;
 
-static void osal_remove_all_proc_entry(void)
+int osal_proc_open(struct osal_proc_dir_entry *entry)
 {
-	osal_proc_entry *sproc = NULL;
-
-	osal_mutex_lock(&g_mutex_proc);
-	if (!osal_list_empty(&g_list)) {
-		sproc = osal_list_first_entry(&g_list, osal_proc_entry, node);
-		osal_list_del_init(&sproc->node);
-		osal_free(sproc);
+	if (entry == NULL || entry->open == NULL) {
+		osal_log("Invalid proc entry or open function\n");
+		return OSAL_FAILURE;
 	}
-	osal_mutex_unlock(&g_mutex_proc);
+
+	return entry->open(entry);
 }
 
-static osal_proc_entry *osal_proc_find_node(const char *name, const struct osal_list_head *list)
+int seq_read(struct osal_proc_dir_entry *entry)
 {
-	osal_proc_entry *node = NULL;
-
-	if (list == NULL || name == NULL) {
-		osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-		return NULL;
-	}
-	osal_list_for_each_entry(node, list, node) {
-		if (osal_strcmp(node->name, name) == 0) {
-			return node;
-		}
+	if (entry == NULL || entry->read == NULL) {
+		osal_log("Invalid proc entry or read function\n");
+		return OSAL_FAILURE;
 	}
 
-	return NULL;
+	return entry->read(entry);
 }
 
-static int osal_proc_cmd_call(osal_proc_entry *entry, unsigned int argc, char (*argv)[PROC_CMD_SINGEL_LENGTH_MAX])
+int osal_proc_write(struct osal_proc_dir_entry *entry, const char *buf, int count, long long *pos)
 {
-	unsigned int i;
-
-	for (i = 0; i < entry->cmd_cnt; i++) {
-		if (osal_strcmp(entry->cmd_list[i].name, argv[0]) == 0) {
-			if (entry->cmd_list[i].handler != NULL) {
-				return entry->cmd_list[i].handler(argc, argv, entry->private_data);
-			}
-		}
+	if (entry == NULL || entry->write == NULL) {
+		osal_log("Invalid proc entry or write function\n");
+		return OSAL_FAILURE;
 	}
 
-	return -1;
+	return entry->write(entry, buf, count, pos);
 }
-
-static int osal_proc_write(osal_proc_entry *entry, int argc, char **argv)
-{
-	int i, ret = -1;
-	int len, total_len = 0;
-	int index = 0;
-	char *buf;
-	char argv_tmp[PROC_CMD_NUM_MAX][PROC_CMD_SINGEL_LENGTH_MAX];
-
-	osal_memset(&argv_tmp[0][0], 0, PROC_CMD_NUM_MAX * PROC_CMD_SINGEL_LENGTH_MAX);
-
-	for (i = 0; i < argc; i++) {
-		len = osal_strlen(argv[i]) + 1;
-		if (len > PROC_CMD_SINGEL_LENGTH_MAX) {
-			osal_log("cmd(%s) is to large!\n", argv[i]);
-		}
-		osal_strncpy(argv_tmp[i], argv[i], len);
-		total_len += len;
-	}
-
-	ret = osal_proc_cmd_call(entry, argc, argv_tmp);
-	if (ret != 0) {
-		osal_log("cmd is not find or param is wrong!\n");
-		osal_strncpy(argv_tmp[0], "help", osal_strlen("help"));
-		osal_proc_cmd_call(entry, 1, argv_tmp);
-	}
-
-	if (entry->write != NULL) {
-		buf = osal_calloc(1, total_len);
-		if (buf == NULL) {
-			osal_log("osal_calloc failed!\n");
-			return -1;
-		}
-
-		for (i = 0; i < argc; i++) {
-			len = osal_strlen(argv[i]);
-			osal_strncpy(buf + index, argv[i], len);
-			index += len + 1;
-		}
-
-		ret = entry->write(entry, buf, total_len, 0);
-		osal_free(buf);
-	}
-
-	return ret;
-}
-
-osal_proc_entry *osal_create_proc_entry(const char *name, osal_proc_entry *parent)
-{
-	osal_proc_entry *sentry = NULL;
-
-	osal_unused(parent);
-
-	if (name == NULL) {
-		return NULL;
-	}
-
-	sentry = osal_malloc(sizeof(osal_proc_entry));
-	if (sentry == NULL) {
-		osal_log("osal_malloc failed!\n");
-		return NULL;
-	}
-
-	osal_memset(sentry, 0, sizeof(osal_proc_entry));
-
-	osal_strncpy(sentry->name, name, OSAL_PROC_NAME_LENGTH - 1);
-	sentry->name[OSAL_PROC_NAME_LENGTH - 1] = '\0';
-
-	osal_mutex_lock(&g_mutex_proc);
-	osal_list_add_tail(&sentry->node, &g_list);
-	osal_mutex_unlock(&g_mutex_proc);
-	return sentry;
-}
-// EXPORT_SYMBOL(osal_create_proc_entry);
 
 void osal_remove_proc_entry(const char *name, osal_proc_entry *parent)
 {
-	osal_proc_entry *sproc = NULL;
+	struct osal_list_head *pos, *n;
+	osal_proc_entry *entry;
 
-	osal_unused(parent);
+	rt_mutex_take(&proc_mutex, RT_WAITING_FOREVER);
 
-	if (osal_list_empty(&g_list) != 0) {
-		return;
-	}
-	if (name == NULL) {
-		osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
-		return;
+	for (pos = proc_list_head.next; pos != &proc_list_head; pos = n) {
+		n = pos->next;
+		entry = rt_container_of(pos, osal_proc_entry, node);
+		if (rt_strcmp(entry->name, name) == 0) {
+			osal_list_del(&entry->node);
+			if (entry->private_data) {
+				rt_free(entry->private_data);
+			}
+			rt_free(entry);
+			rt_mutex_release(&proc_mutex);
+			return;
+		}
 	}
 
-	osal_mutex_lock(&g_mutex_proc);
-	sproc = osal_proc_find_node(name, &g_list);
-	if (sproc == NULL) {
-		osal_mutex_unlock(&g_mutex_proc);
-		osal_log("name: %s not found!\n", name);
-		return;
-	}
-	osal_list_del(&(sproc->node));
-	osal_mutex_unlock(&g_mutex_proc);
-	osal_free(sproc);
+	rt_mutex_release(&proc_mutex);
+
+	osal_log("Proc entry %s not found\n", name);
 }
 // EXPORT_SYMBOL(osal_remove_proc_entry);
+
+osal_proc_entry *osal_create_proc_entry(const char *name, osal_proc_entry *parent)
+{
+	osal_proc_entry *entry = rt_malloc(sizeof(osal_proc_entry));
+	if (entry == NULL) {
+		osal_log("Failed to allocate memory for proc entry\n");
+		return NULL;
+	}
+
+	rt_memset(entry, 0, sizeof(osal_proc_entry));
+	rt_strncpy(entry->name, name, OSAL_PROC_NAME_LENGTH - 1);
+	entry->name[OSAL_PROC_NAME_LENGTH - 1] = '\0';
+
+	rt_mutex_take(&proc_mutex, RT_WAITING_FOREVER);
+
+	OSAL_INIT_LIST_HEAD(&entry->node);
+	osal_list_add(&entry->node, &proc_list_head);
+
+	rt_mutex_release(&proc_mutex);
+
+	return entry;
+}
+// EXPORT_SYMBOL(osal_create_proc_entry);
 
 void osal_seq_printf(void *seqfile, const char *fmt, ...)
 {
 	va_list args;
-	char buffer[256];
+	va_start(args, fmt);
 
-	osal_unused(seqfile);
+	proc_info *sf = (proc_info *)seqfile;
+	if (sf == NULL || sf->buffer == NULL) {
+		osal_log("Invalid seqfile\n");
+		return;
+	}
 
-	if (fmt == NULL) {
-		osal_log("parameter invalid! caller: %p\n", __builtin_return_address(0));
+	int len = rt_vsnprintf(NULL, 0, fmt, args);
+	va_end(args);
+
+	if (sf->len + len + 1 > sf->size) {
+		osal_log("Buffer overflow\n");
 		return;
 	}
 
 	va_start(args, fmt);
-	rt_vsnprintf(buffer, sizeof(buffer), fmt, args);
+	rt_vsnprintf(sf->buffer + sf->len, len + 1, fmt, args);
 	va_end(args);
 
-	rt_kprintf("%s", buffer);
+	sf->len += len;
 }
 // EXPORT_SYMBOL(osal_seq_printf);
 
-static void osal_proc_help(void)
-{
-	rt_kprintf(
-		"\n"
-		"*************************************************\n"
-		"Usage: proc module [args]\n"
-		"1)module: \n"
-		"	sys log vb vi_dbg vi vpss vo venc gdc rgn\n"
-		"*)Example:\n"
-		"	e.g : proc vpss\n"
-		"	e.g : proc vpss help\n"
-		"*************************************************\n"
-		"\n");
-}
-
-static int osal_proc_handler(int argc, char **argv)
-{
-	osal_proc_entry *sproc = NULL;
-	char *name = NULL;
-
-	if (argc < 2) {
-		osal_proc_help();
-		return 0;
-	}
-	name = argv[1];
-
-	osal_mutex_lock(&g_mutex_proc);
-	sproc = osal_proc_find_node(name, &g_list);
-	if (sproc == NULL) {
-		osal_mutex_unlock(&g_mutex_proc);
-		osal_log("name: %s not found!\n", name);
-		osal_proc_help();
-		return 0;
-	}
-	osal_mutex_unlock(&g_mutex_proc);
-
-	if (argc > 2) {
-		osal_proc_write(sproc, argc - 2, argv + 2);
-		return 0;
-	}
-
-	if (sproc->open != NULL) {
-		sproc->open(sproc);
-	}
-	if (sproc->read != NULL) {
-		sproc->read(sproc);
-	}
-
-	return 0;
-}
-
 void osal_proc_init(const char *name)
 {
-	int ret;
-
-	osal_unused(name);
-	ret = osal_mutex_init(&g_mutex_proc);
-	if (ret != 0) {
-		osal_log("proc mutex init failed! ret = %#x.\n", ret);
+	osal_proc_entry *entry = osal_create_proc_entry(name, NULL);
+	if (entry == NULL) {
+		osal_log("Failed to create proc entry for %s\n", name);
 		return;
 	}
-	OSAL_INIT_LIST_HEAD(&g_list);
+
+	entry->private_data = rt_malloc(4096);
+	if (entry->private_data == NULL) {
+		osal_log("Failed to allocate memory for %s\n", name);
+		osal_remove_proc_entry(name, NULL);
+		return;
+	}
+
+	osal_log("Initialized proc entry for %s\n", name);
 }
+// EXPORT_SYMBOL(osal_proc_init);
 
 void osal_proc_exit(const char *name)
 {
-	osal_unused(name);
-	osal_remove_all_proc_entry();
-
-	osal_mutex_lock(&g_mutex_proc);
-	OSAL_INIT_LIST_HEAD(&g_list);
-	osal_mutex_unlock(&g_mutex_proc);
+	osal_remove_proc_entry(name, NULL);
+	osal_log("Exited proc entry for %s\n", name);
 }
+// EXPORT_SYMBOL(osal_proc_exit);
 
-MSH_CMD_EXPORT_ALIAS(osal_proc_handler, proc, media proc info);
-
+int osal_proc_mutex_init(void)
+{
+	if (rt_mutex_init(&proc_mutex, "proc_mutex", RT_IPC_FLAG_FIFO) != RT_EOK) {
+		osal_log("proc_mutex init failed, return\n");
+		return -RT_ERROR;
+	}
+	OSAL_INIT_LIST_HEAD(&proc_list_head);
+	return RT_EOK;
+}
+INIT_PREV_EXPORT(osal_proc_mutex_init);

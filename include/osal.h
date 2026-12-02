@@ -35,7 +35,6 @@
 #include "module/osal_rwlock.h"
 #include "module/osal_hash.h"
 #include "module/osal_ion.h"
-#include "module/osal_cli.h"
 #include "module/osal_clk.h"
 #include "module/osal_io.h"
 #include "module/osal_gpio.h"
