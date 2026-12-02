@@ -40,6 +40,7 @@ extern "C" {
 #endif
 typedef struct {
     void *task;
+	void *sync_sem; /* task_sync_sem pointer, saved at create time for safe destroy */
 } osal_task;
 typedef int (*osal_kthread_handler)(void *data);
 
